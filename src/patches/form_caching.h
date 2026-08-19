@@ -36,41 +36,26 @@
 #include "form_caching_loading.h"
 
 
-// FA870A_RUNTIME_PROBE_V2
-// Safer route probe for deterministic startup AV at SkyrimSE.exe+0xFA870A.
+// FA870A_RUNTIME_PROBE_V3
+// Minimal VEH-only confirmation probe for deterministic startup AV at
+// SkyrimSE.exe+0xFA870A.
+//
+// Static xref analysis identified these normal local predecessors:
+//   +FA86BC: je +FA870A  after test rdx,rdx          => RDX == 0
+//   +FA86DC: je +FA870A  after cmp [rax+0x10],rbx  => [RAX+0x10] == RBX
+//   +FA86F4: je +FA870A  after cmp rax,rdx          => RAX == RDX
+//   +FA86FF: je +FA870A  after test rcx,rcx         => RCX == 0
+//   +FA8707: mov rbx,rax then fallthrough           => RBX == RAX
+//
+// For +FA86DC, the preceding address construction is:
+//   RAX = RDX + RCX*0x18
 //
 // IMPORTANT:
-// - Do NOT hook +FA86F4: an inline detour there can overwrite +FA86F8,
-//   which is a live branch target from +FA86EB.
-// - Do NOT stack hooks at +FA86FF/+FA8701 or +FA8707/+FA870A.
-// - Hook only basic-block entries +FA86E8 and +FA86F8.
-// - Observe the actual +FA870A AV via VEH without patching the fault site.
+// - No SafetyHook mid/inline hooks are installed by this diagnostic.
+// - The actual +FA870A faulting instruction remains untouched.
+// - VEH only observes/logs the original AV and returns CONTINUE_SEARCH.
 namespace Patches::FormCaching::diag_fa870a
 {
-    enum class Route : std::uint32_t
-    {
-        kUnknown = 0,
-        kLoopSearch,
-        kCandidateNull,
-        kCandidateNonNull,
-        kCandidateUnreadable
-    };
-
-    struct ThreadState
-    {
-        Route route{ Route::kUnknown };
-        std::uintptr_t loopNode{};
-        std::uintptr_t loopKey{};
-        std::uintptr_t preRbx{};
-        std::uintptr_t candidate{};
-        std::uintptr_t vtable{};
-        std::uintptr_t vfunc1{};
-    };
-
-    inline thread_local ThreadState g_state{};
-
-    inline SafetyHookMid g_loopHook{};
-    inline SafetyHookMid g_candidateHook{};
     inline PVOID g_probeVeh{};
     inline std::uintptr_t g_imgBase{};
 
@@ -91,78 +76,15 @@ namespace Patches::FormCaching::diag_fa870a
 
         const auto regionStart = reinterpret_cast<std::uintptr_t>(mbi.BaseAddress);
         const auto regionEnd = regionStart + mbi.RegionSize;
-        if (address < regionStart || address > regionEnd - sizeof(std::uintptr_t)) {
+        if (regionEnd < regionStart ||
+            address < regionStart ||
+            address > regionEnd ||
+            regionEnd - address < sizeof(std::uintptr_t)) {
             return false;
         }
 
         memcpy(&value, reinterpret_cast<const void*>(address), sizeof(value));
         return true;
-    }
-
-    inline const char* RouteName(Route route)
-    {
-        switch (route) {
-        case Route::kLoopSearch:
-            return "LOOP_SEARCH";
-        case Route::kCandidateNull:
-            return "CANDIDATE_NULL";
-        case Route::kCandidateNonNull:
-            return "CANDIDATE_NONNULL";
-        case Route::kCandidateUnreadable:
-            return "CANDIDATE_UNREADABLE";
-        default:
-            return "UNKNOWN";
-        }
-    }
-
-    // +FA86E8:
-    //   cmp qword ptr [rax], rcx
-    //   je  +FA86F8
-    // Also the loop-back target from +FA86F6.
-    inline void OnLoopHead(SafetyHookContext& ctx)
-    {
-        g_state = {};
-        g_state.route = Route::kLoopSearch;
-        g_state.loopNode = ctx.rax;
-        g_state.loopKey = ctx.rcx;
-        g_state.preRbx = ctx.rbx;
-    }
-
-    // +FA86F8, BEFORE:
-    //   mov rcx, [rax+8]
-    //   test rcx,rcx
-    //   je +FA870A
-    // Read [RAX+8] ourselves before the block executes. This is exactly the
-    // value the engine is about to put in RCX.
-    inline void OnCandidateBlock(SafetyHookContext& ctx)
-    {
-        g_state.preRbx = ctx.rbx;
-        g_state.candidate = 0;
-        g_state.vtable = 0;
-        g_state.vfunc1 = 0;
-
-        std::uintptr_t candidate{};
-        if (!TryReadPtr(ctx.rax + 8, candidate)) {
-            g_state.route = Route::kCandidateUnreadable;
-            return;
-        }
-
-        g_state.candidate = candidate;
-        if (candidate == 0) {
-            g_state.route = Route::kCandidateNull;
-            return;
-        }
-
-        g_state.route = Route::kCandidateNonNull;
-
-        std::uintptr_t vt{};
-        if (TryReadPtr(candidate, vt)) {
-            g_state.vtable = vt;
-            std::uintptr_t fn{};
-            if (TryReadPtr(vt + 8, fn)) {
-                g_state.vfunc1 = fn;
-            }
-        }
     }
 
     inline LONG CALLBACK ProbeVEH(PEXCEPTION_POINTERS pep)
@@ -190,84 +112,103 @@ namespace Patches::FormCaching::diag_fa870a
             target = pep->ExceptionRecord->ExceptionInformation[1];
         }
 
-        const char* verdict = "UNKNOWN_OR_EXTERNAL_ENTRY";
-        std::uintptr_t observedVCallReturn = 0;
+        const auto rax = static_cast<std::uintptr_t>(c->Rax);
+        const auto rbx = static_cast<std::uintptr_t>(c->Rbx);
+        const auto rcx = static_cast<std::uintptr_t>(c->Rcx);
+        const auto rdx = static_cast<std::uintptr_t>(c->Rdx);
 
-        if (g_state.route == Route::kLoopSearch) {
-            verdict = (c->Rax == c->Rdx)
-                ? "CMP_EQUAL_DIRECT_JUMP"
-                : "LOOP_ROUTE_BUT_RAX_NE_RDX";
-        } else if (g_state.route == Route::kCandidateNull) {
-            verdict = "RCX_NULL_DIRECT_JUMP";
-        } else if (g_state.route == Route::kCandidateNonNull) {
-            observedVCallReturn = static_cast<std::uintptr_t>(c->Rbx);
+        // Local predecessor compatibility checks reconstructed from the exact
+        // disassembly around +FA870A.
+        const bool fa86bc = (rdx == 0);
+        const bool fa86f4 = (rax == rdx);
+        const bool fa86ff = (rcx == 0);
+        const bool fa8707 = (rbx == rax);
 
-            if (c->Rax != c->Rbx) {
-                verdict = "VCALL_PATH_BUT_RAX_RBX_MISMATCH";
-            } else {
-                verdict = (c->Rbx == 0)
-                    ? "VCALL_EXECUTED_AND_RETURNED_NULL"
-                    : "VCALL_EXECUTED_AND_RETURNED_NONNULL";
-            }
-        } else if (g_state.route == Route::kCandidateUnreadable) {
-            verdict = "CANDIDATE_POINTER_UNREADABLE_AT_FA86F8";
+        // +FA86C4..+FA86D4 produces:
+        //   RAX = RDX + RCX*0x18
+        const auto reconstructedRax = rdx + rcx * std::uintptr_t{ 0x18 };
+        const bool fa86dcAddress = (rax == reconstructedRax);
+
+        std::uintptr_t fa86dcMemAddress = 0;
+        std::uintptr_t fa86dcMemValue = 0;
+        bool fa86dcMemReadable = false;
+
+        if (rax <= (~std::uintptr_t{ 0 }) - std::uintptr_t{ 0x10 }) {
+            fa86dcMemAddress = rax + 0x10;
+            fa86dcMemReadable = TryReadPtr(fa86dcMemAddress, fa86dcMemValue);
+        }
+
+        const bool fa86dcPredicate =
+            fa86dcMemReadable && (fa86dcMemValue == rbx);
+
+        const bool fa86dcConfirmed =
+            fa86dcAddress &&
+            fa86dcPredicate &&
+            !fa86bc &&
+            !fa86f4 &&
+            !fa86ff &&
+            !fa8707;
+
+        const char* verdict = "NO_LOCAL_PREDECESSOR_CONFIRMED";
+        if (fa86dcConfirmed) {
+            verdict = "FA86DC_CONFIRMED";
+        } else if (fa86bc) {
+            verdict = "FA86BC_COMPATIBLE_RDX_ZERO";
+        } else if (fa86f4) {
+            verdict = "FA86F4_COMPATIBLE_RAX_EQ_RDX";
+        } else if (fa86ff) {
+            verdict = "FA86FF_COMPATIBLE_RCX_ZERO";
+        } else if (fa8707) {
+            verdict = "FA8707_FALLTHROUGH_COMPATIBLE_RBX_EQ_RAX";
+        } else if (fa86dcAddress && !fa86dcMemReadable) {
+            verdict = "FA86DC_ADDRESS_MATCH_MEM_UNREADABLE";
+        } else if (fa86dcAddress && fa86dcMemReadable && !fa86dcPredicate) {
+            verdict = "FA86DC_ADDRESS_MATCH_PREDICATE_FALSE";
         }
 
         logger::critical(
-            "FA870A-PROBE-V2 verdict={} tid={} route={} accessType={} "
-            "target=0x{:X} faultRIP=0x{:X} faultRBX=0x{:X} "
-            "preRBX=0x{:X} loopNode=0x{:X} loopKey=0x{:X} "
-            "candidate=0x{:X} vtable=0x{:X} vfunc[1]=0x{:X} vcallReturn=0x{:X}",
+            "FA870A-PROBE-V3 verdict={} tid={} accessType={} target=0x{:X} "
+            "faultRIP=0x{:X} "
+            "fa86bc={} fa86dcAddr={} fa86dcMemReadable={} fa86dcPred={} "
+            "fa86f4={} fa86ff={} fa8707={} "
+            "reconstructedRAX=0x{:X} memAddr=0x{:X} memValue=0x{:X}",
             verdict,
             GetCurrentThreadId(),
-            RouteName(g_state.route),
             accessType,
             target,
             c->Rip,
-            c->Rbx,
-            g_state.preRbx,
-            g_state.loopNode,
-            g_state.loopKey,
-            g_state.candidate,
-            g_state.vtable,
-            g_state.vfunc1,
-            observedVCallReturn);
+            fa86bc,
+            fa86dcAddress,
+            fa86dcMemReadable,
+            fa86dcPredicate,
+            fa86f4,
+            fa86ff,
+            fa8707,
+            reconstructedRax,
+            fa86dcMemAddress,
+            fa86dcMemValue);
 
         logger::critical(
-            "FA870A-PROBE-V2 regs: RAX=0x{:X} RBX=0x{:X} RCX=0x{:X} RDX=0x{:X} "
+            "FA870A-PROBE-V3 regs: RAX=0x{:X} RBX=0x{:X} RCX=0x{:X} RDX=0x{:X} "
             "RSI=0x{:X} RDI=0x{:X} R8=0x{:X} R9=0x{:X} "
             "R10=0x{:X} R11=0x{:X} R12=0x{:X} R13=0x{:X} R14=0x{:X} R15=0x{:X}",
             c->Rax, c->Rbx, c->Rcx, c->Rdx,
             c->Rsi, c->Rdi, c->R8, c->R9,
             c->R10, c->R11, c->R12, c->R13, c->R14, c->R15);
 
-        // Diagnostic only: never suppress or fix this AV.
         return EXCEPTION_CONTINUE_SEARCH;
     }
 
     inline void Install(std::uintptr_t imgBase)
     {
         g_imgBase = imgBase;
-
-        g_loopHook = safetyhook::create_mid(
-            reinterpret_cast<void*>(imgBase + 0xFA86E8), OnLoopHead);
-
-        g_candidateHook = safetyhook::create_mid(
-            reinterpret_cast<void*>(imgBase + 0xFA86F8), OnCandidateBlock);
-
         g_probeVeh = AddVectoredExceptionHandler(1, ProbeVEH);
 
         logger::info(
-            "FA870A_RUNTIME_PROBE_V2 installed: mid +FA86E8 +FA86F8; VEH observes +FA870A");
+            "FA870A_RUNTIME_PROBE_V3 installed: VEH only; +FA870A untouched");
 
-        if (!g_loopHook) {
-            logger::error("FA870A_RUNTIME_PROBE_V2: FAILED to install +FA86E8 mid hook");
-        }
-        if (!g_candidateHook) {
-            logger::error("FA870A_RUNTIME_PROBE_V2: FAILED to install +FA86F8 mid hook");
-        }
         if (!g_probeVeh) {
-            logger::error("FA870A_RUNTIME_PROBE_V2: FAILED to install probe VEH");
+            logger::error("FA870A_RUNTIME_PROBE_V3: FAILED to install probe VEH");
         }
     }
 }
@@ -282,7 +223,7 @@ namespace Patches::FormCaching
         // detail::ReplaceFormMapFunctions();
 
         auto imgBase = REL::Module::get().base();
-        diag_fa870a::Install(imgBase);  // FA870A_RUNTIME_PROBE_V2
+        diag_fa870a::Install(imgBase);  // FA870A_RUNTIME_PROBE_V3
 
         // v1.22.90: Hook grow_A and grow_B — passthrough + sentinel capture.
         // grow() steals entries (sets next = nullptr), but with NOP'd deallocate
