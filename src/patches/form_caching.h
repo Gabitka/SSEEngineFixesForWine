@@ -248,6 +248,28 @@ namespace Patches::FormCaching
         auto imgBase = REL::Module::get().base();
         diag_fa870a::Install(imgBase);  // FA870A_RUNTIME_RECOVERY_V4
 
+        // FA870A_V5_SETAT_SERIALIZATION
+        // Minimal A/B experiment: install ONLY the two native BSTHashMap::SetAt
+        // serialization hooks. Keep ReplaceFormMapFunctions(), GetFormByNumericId,
+        // RemoveAt, legacy SetAt callsite hooks, and grow hooks disabled.
+        //
+        // Because GetFormByNumericId remains unhooked, g_formMapInner stays null;
+        // therefore BSTHashMap_SetAt_A/B act only as serialized passthrough wrappers
+        // and do not update the sharded replacement cache in this experiment.
+        {
+            auto base = REL::Module::get().base();
+            detail::g_hk_SetAtA = safetyhook::create_inline(
+                reinterpret_cast<void*>(base + 0x1945D0), detail::BSTHashMap_SetAt_A);
+            detail::g_hk_SetAtB = safetyhook::create_inline(
+                reinterpret_cast<void*>(base + 0x1947C0), detail::BSTHashMap_SetAt_B);
+
+            logger::critical(
+                "FA870A_V5_SETAT_SERIALIZATION installed: SetAt A={} B={}; "
+                "ReplaceFormMapFunctions/GetForm/RemoveAt/grow remain disabled",
+                static_cast<bool>(detail::g_hk_SetAtA),
+                static_cast<bool>(detail::g_hk_SetAtB));
+        }
+
         // v1.22.90: Hook grow_A and grow_B — passthrough + sentinel capture.
         // grow() steals entries (sets next = nullptr), but with NOP'd deallocate
         // the old array stays alive. The null page has sentinel at +0x10/+0x28,
