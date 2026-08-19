@@ -40,7 +40,8 @@ namespace Patches::FormCaching
     inline void Install()
     {
         detail::InitPaths();
-        detail::ReplaceFormMapFunctions();
+        // DIAGNOSTIC A/B: disable all ReplaceFormMapFunctions hooks.
+        // detail::ReplaceFormMapFunctions();
 
         auto imgBase = REL::Module::get().base();
 
@@ -49,7 +50,7 @@ namespace Patches::FormCaching
         // the old array stays alive. The null page has sentinel at +0x10/+0x28,
         // so concurrent find() following a stolen null chain reads sentinel →
         // loop exits cleanly. The VEH also has chain-follow detection as backup.
-        {
+        if constexpr (false) {
             auto* growA = reinterpret_cast<void*>(imgBase + 0x198390);
             auto* growB = reinterpret_cast<void*>(imgBase + 0x198610);
 
@@ -85,6 +86,8 @@ namespace Patches::FormCaching
             logger::info("v1.22.90: BSTHashMap::grow hooks installed — "
                 "passthrough + NOP-free + sentinel capture");
         }
+
+        logger::info("DIAGNOSTIC: FormCaching map hooks and grow hooks DISABLED; applying magic-static fix only");
 
         // v1.22.98: Fix MSVC magic-static deadlock in concurrent reader lock init.
         // +0xCEE130 is a lazily-initialized 512KB shard array used by the engine's
