@@ -690,12 +690,14 @@ namespace Patches::FormCaching
             // under Wine's threading model. Both template variants share a single spinlock.
             {
                 auto base = REL::Module::get().base();
-                g_hk_SetAtA = safetyhook::create_inline(
-                    reinterpret_cast<void*>(base + 0x1945D0), BSTHashMap_SetAt_A);
-                g_hk_SetAtB = safetyhook::create_inline(
-                    reinterpret_cast<void*>(base + 0x1947C0), BSTHashMap_SetAt_B);
+                // DIAGNOSTIC A/B: disabled on this build.
+                // g_hk_SetAtA = safetyhook::create_inline(
+                //     reinterpret_cast<void*>(base + 0x1945D0), BSTHashMap_SetAt_A);
+                // DIAGNOSTIC A/B: disabled on this build.
+                // g_hk_SetAtB = safetyhook::create_inline(
+                //     reinterpret_cast<void*>(base + 0x1947C0), BSTHashMap_SetAt_B);
             }
-            logger::info("form caching: BSTHashMap::SetAt spinlock hooks installed at +0x1945D0, +0x1947C0 (A={}, B={})"sv,
+            logger::info("DIAGNOSTIC: BSTHashMap::SetAt spinlock hooks DISABLED at +0x1945D0, +0x1947C0 (A={}, B={})"sv,
                 static_cast<bool>(g_hk_SetAtA), static_cast<bool>(g_hk_SetAtB));
         }
 
