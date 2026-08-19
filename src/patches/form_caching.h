@@ -36,8 +36,8 @@
 #include "form_caching_loading.h"
 
 
-// FA870A_RUNTIME_PROBE_V3
-// Minimal VEH-only confirmation probe for deterministic startup AV at
+// FA870A_RUNTIME_RECOVERY_V4
+// Narrow VEH recovery experiment for the V3-confirmed deterministic startup AV at
 // SkyrimSE.exe+0xFA870A.
 //
 // Static xref analysis identified these normal local predecessors:
@@ -53,7 +53,8 @@
 // IMPORTANT:
 // - No SafetyHook mid/inline hooks are installed by this diagnostic.
 // - The actual +FA870A faulting instruction remains untouched.
-// - VEH only observes/logs the original AV and returns CONTINUE_SEARCH.
+// - V4 recovers only the exact V3-confirmed NULL flag-write signature.
+// - Every other exception remains untouched and returns CONTINUE_SEARCH.
 namespace Patches::FormCaching::diag_fa870a
 {
     inline PVOID g_probeVeh{};
@@ -196,6 +197,28 @@ namespace Patches::FormCaching::diag_fa870a
             c->Rsi, c->Rdi, c->R8, c->R9,
             c->R10, c->R11, c->R12, c->R13, c->R14, c->R15);
 
+        const bool recoverFa86dcNullWrite =
+            fa86dcConfirmed &&
+            accessType == 1 &&
+            target == 0x9 &&
+            rbx == 0;
+
+        if (recoverFa86dcNullWrite) {
+            const auto resumeRip = g_imgBase + 0xFA870E;
+            logger::critical(
+                "FA870A-RECOVERY-V4 action=SKIP_NULL_FLAG_WRITE "
+                "tid={} faultRIP=0x{:X} resumeRIP=0x{:X} "
+                "accessType={} target=0x{:X} RBX=0x{:X}",
+                GetCurrentThreadId(),
+                c->Rip,
+                resumeRip,
+                accessType,
+                target,
+                c->Rbx);
+            c->Rip = resumeRip;
+            return EXCEPTION_CONTINUE_EXECUTION;
+        }
+
         return EXCEPTION_CONTINUE_SEARCH;
     }
 
@@ -205,10 +228,10 @@ namespace Patches::FormCaching::diag_fa870a
         g_probeVeh = AddVectoredExceptionHandler(1, ProbeVEH);
 
         logger::info(
-            "FA870A_RUNTIME_PROBE_V3 installed: VEH only; +FA870A untouched");
+            "FA870A_RUNTIME_RECOVERY_V4 installed: narrowly gated VEH recovery; +FA870A bytes untouched");
 
         if (!g_probeVeh) {
-            logger::error("FA870A_RUNTIME_PROBE_V3: FAILED to install probe VEH");
+            logger::error("FA870A_RUNTIME_RECOVERY_V4: FAILED to install recovery VEH");
         }
     }
 }
@@ -223,7 +246,7 @@ namespace Patches::FormCaching
         // detail::ReplaceFormMapFunctions();
 
         auto imgBase = REL::Module::get().base();
-        diag_fa870a::Install(imgBase);  // FA870A_RUNTIME_PROBE_V3
+        diag_fa870a::Install(imgBase);  // FA870A_RUNTIME_RECOVERY_V4
 
         // v1.22.90: Hook grow_A and grow_B — passthrough + sentinel capture.
         // grow() steals entries (sets next = nullptr), but with NOP'd deallocate
