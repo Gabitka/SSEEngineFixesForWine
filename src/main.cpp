@@ -61,6 +61,16 @@ void MessageHandler(SKSE::MessagingInterface::Message* a_msg)
                     }
                 } else {
                     logger::info("kDataLoaded: {} AddFormToDataHandler calls — forms loaded normally", addFormCount);
+
+                    // V6I_TARGET_INITITEM_REPAIR
+                    // V6H proved the exact XLKR target never entered the native
+                    // reference InitItemImpl after its payload was loaded.  Do not
+                    // replay the broad ForceLoadAllForms InitItem sweep here: most
+                    // forms already completed their native lifecycle.  Instead,
+                    // repair only the dynamically armed omitted target once.
+                    if (Settings::Patches::bFormCaching.GetValue()) {
+                        Patches::FormCaching::detail::V6I_RepairArmedOmittedTarget();
+                    }
                 }
             }
 

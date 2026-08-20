@@ -1031,5 +1031,178 @@ namespace Patches::FormCaching
             logger::info("ForceLoadAllForms: SE build — skipping (AE-only fix)"sv);
 #endif
         }
+
+        // ================================================================
+        // V6I_TARGET_INITITEM_REPAIR
+        //
+        // V6H proved that the exact reference which received the bad XLKR
+        // pair never entered TESObjectREFR/reference-family InitItemImpl
+        // after that write, while hundreds of thousands of other references
+        // did.  This is a narrow causal repair experiment:
+        //
+        //   - target comes only from V6F/V6G dynamic arm state;
+        //   - do nothing if target was already seen by V6H or V6G;
+        //   - call existing SEH-isolated SafeInitItem() exactly once;
+        //   - never call ForceLoadAllForms and never scan/re-init all forms.
+        //
+        // This is diagnostic/repair-proof code, not yet the generalized fix.
+        // ================================================================
+        inline bool V6I_RepairArmedOmittedTarget() noexcept
+        {
+#ifdef SKYRIM_AE
+            static std::atomic<bool> attempted{ false };
+
+            const auto owner70 =
+                g_v6gTargetOwner70.load(std::memory_order_acquire);
+
+            if (owner70 < 0x70) {
+                logger::warn(
+                    "V6I_TARGET_INITITEM_REPAIR skip: target not armed "
+                    "owner70=0x{:X}",
+                    owner70);
+                return false;
+            }
+
+            const auto targetObject = owner70 - 0x70;
+
+            const auto initBefore =
+                g_v6hTargetInitItemCallsAfterWrite.load(
+                    std::memory_order_relaxed);
+            const auto dispatcherBefore =
+                g_v6gTargetCallsAfterWrite.load(
+                    std::memory_order_relaxed);
+
+            // Fail closed against double-init.  If either native lifecycle
+            // observer already saw this exact target after XLKR, V6I must not
+            // replay InitItem.
+            if (initBefore != 0 || dispatcherBefore != 0) {
+                logger::warn(
+                    "V6I_TARGET_INITITEM_REPAIR skip: target already processed "
+                    "object=0x{:X} owner70=0x{:X} "
+                    "targetInitItemCalls={} targetDispatcherCalls={}",
+                    targetObject,
+                    owner70,
+                    initBefore,
+                    dispatcherBefore);
+                return false;
+            }
+
+            bool expected = false;
+            if (!attempted.compare_exchange_strong(
+                    expected,
+                    true,
+                    std::memory_order_acq_rel,
+                    std::memory_order_acquire)) {
+                logger::warn(
+                    "V6I_TARGET_INITITEM_REPAIR skip: already attempted "
+                    "object=0x{:X}",
+                    targetObject);
+                return false;
+            }
+
+            auto* rawObject =
+                reinterpret_cast<const std::uint8_t*>(targetObject);
+
+            if (!IsReadableMemory(rawObject, 0x20)) {
+                logger::error(
+                    "V6I_TARGET_INITITEM_REPAIR fail: target unreadable "
+                    "object=0x{:X} owner70=0x{:X}",
+                    targetObject,
+                    owner70);
+                return false;
+            }
+
+            const auto vtable =
+                *reinterpret_cast<const std::uintptr_t*>(rawObject);
+
+            const auto imgBase = REL::Module::get().base();
+            const auto* dos =
+                reinterpret_cast<const IMAGE_DOS_HEADER*>(imgBase);
+            const auto* nt =
+                reinterpret_cast<const IMAGE_NT_HEADERS*>(
+                    imgBase + dos->e_lfanew);
+            const auto imgEnd =
+                imgBase + nt->OptionalHeader.SizeOfImage;
+
+            if (vtable < imgBase || vtable >= imgEnd) {
+                logger::error(
+                    "V6I_TARGET_INITITEM_REPAIR fail: invalid target vtable "
+                    "object=0x{:X} owner70=0x{:X} vtable=0x{:X}",
+                    targetObject,
+                    owner70,
+                    vtable);
+                return false;
+            }
+
+            logger::warn(
+                "V6I_TARGET_INITITEM_REPAIR begin "
+                "object=0x{:X} owner70=0x{:X} vtable=0x{:X} "
+                "targetInitItemCallsBefore={} targetDispatcherCallsBefore={}",
+                targetObject,
+                owner70,
+                vtable,
+                initBefore,
+                dispatcherBefore);
+            spdlog::default_logger()->flush();
+
+            auto* saveLoadGame =
+                RE::BGSSaveLoadGame::GetSingleton();
+
+            // Match the engine/plugin's existing manual InitItem phase.
+            if (saveLoadGame) {
+                saveLoadGame->globalFlags.set(
+                    RE::BGSSaveLoadGame::GlobalFlags::kInitingForms);
+            }
+
+            auto* form =
+                reinterpret_cast<RE::TESForm*>(targetObject);
+
+            const bool ok = SafeInitItem(form);
+
+            if (saveLoadGame) {
+                saveLoadGame->globalFlags.reset(
+                    RE::BGSSaveLoadGame::GlobalFlags::kInitingForms);
+            }
+
+            const auto initAfter =
+                g_v6hTargetInitItemCallsAfterWrite.load(
+                    std::memory_order_relaxed);
+            const auto dispatcherAfter =
+                g_v6gTargetCallsAfterWrite.load(
+                    std::memory_order_relaxed);
+
+            const char* classification =
+                !ok
+                    ? "TARGET_INITITEM_REPLAY_FAULTED"
+                    : initAfter <= initBefore
+                        ? "TARGET_INITITEM_REPLAY_NOT_OBSERVED"
+                        : dispatcherAfter <= dispatcherBefore
+                            ? "TARGET_INITITEM_REPLAY_NO_FIXUP"
+                            : "TARGET_INITITEM_AND_FIXUP_RESTORED";
+
+            logger::warn(
+                "V6I_TARGET_INITITEM_REPAIR result "
+                "object=0x{:X} owner70=0x{:X} ok={} "
+                "targetInitItemCallsBefore={} targetInitItemCallsAfter={} "
+                "targetDispatcherCallsBefore={} targetDispatcherCallsAfter={} "
+                "classification={}",
+                targetObject,
+                owner70,
+                ok,
+                initBefore,
+                initAfter,
+                dispatcherBefore,
+                dispatcherAfter,
+                classification);
+            spdlog::default_logger()->flush();
+
+            return ok &&
+                   initAfter > initBefore &&
+                   dispatcherAfter > dispatcherBefore;
+#else
+            return false;
+#endif
+        }
+
     } // namespace detail
 } // namespace Patches::FormCaching
