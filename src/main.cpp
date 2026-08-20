@@ -181,7 +181,17 @@ void MessageHandler(SKSE::MessagingInterface::Message* a_msg)
             // watchdog freeze detection (30s) is too slow. By installing
             // probes now, the breakpoints are in place BEFORE the tight
             // loop starts, catching it on the very first iteration.
-            if (!Patches::FormCaching::detail::g_probesInstalled.load(std::memory_order_acquire)) {
+            // V71_KNEWGAME_INT3_GUARD
+            // Never plant diagnostic INT3 probes unless the VEH that consumes
+            // those breakpoints is already installed and marked active.
+            // V70 runtime evidence proved that +0x1AF612 can otherwise escape
+            // as an unhandled EXCEPTION_BREAKPOINT under CrossOver/Wine.
+            const bool v71ProbeVehReady =
+                Patches::FormCaching::detail::g_crashLoggerActive.load(std::memory_order_acquire) &&
+                Patches::FormCaching::detail::g_vehCrashLogger != nullptr;
+
+            if (v71ProbeVehReady &&
+                !Patches::FormCaching::detail::g_probesInstalled.load(std::memory_order_acquire)) {
                 auto imgBase = REL::Module::get().base();
                 int installed = 0;
                 for (int i = 0; i < Patches::FormCaching::detail::g_numProbes; ++i) {
@@ -209,6 +219,12 @@ void MessageHandler(SKSE::MessagingInterface::Message* a_msg)
                         fclose(f2);
                     }
                 }
+            } else if (!Patches::FormCaching::detail::g_probesInstalled.load(std::memory_order_acquire)) {
+                logger::warn(
+                    "V71_KNEWGAME_INT3_GUARD: freeze probes SKIPPED because "
+                    "CrashLoggerVEH is not ready (active={} handle={})",
+                    Patches::FormCaching::detail::g_crashLoggerActive.load(std::memory_order_acquire),
+                    Patches::FormCaching::detail::g_vehCrashLogger != nullptr);
             }
 
             // Fallback: retry editor ID cache if kDataLoaded found nothing.
