@@ -84,6 +84,35 @@ namespace Patches::FormCaching
         inline SafetyHookInline g_hk_V6DRegisterHandle{};
         inline std::atomic<std::uint32_t> g_v6dInterestingRegs{ 0 };
 
+        // V6E_PRODUCER_SOURCE_PROBE
+        // Observational-only probe for the proven +49E500 type-3 producer:
+        //   +49E58B call +2FBA50
+        //   +2FBA50: RCX += 0x70; tail-jmp +161EC0
+        //
+        // +161EC0 exact effective ABI on this path:
+        //   RCX = owner/context + 0x70
+        //   RDX = lookup key
+        //   RAX = selected object pointer
+        //
+        // +179250 is the selector->node accessor used by +161EC0 for selectors
+        // 0x50 and 0x30. We observe the pointers it actually returns while the
+        // exact +49E500 call is active, then inspect the already-selected
+        // containers after +161EC0 returns. No extra engine calls are made.
+        inline SafetyHookInline g_hk_V6EProducerLookup{};
+        inline SafetyHookInline g_hk_V6ESelectorAccessor{};
+        inline std::atomic<std::uint32_t> g_v6eKnownResults{ 0 };
+
+        struct V6EThreadState
+        {
+            bool active{ false };
+            std::uintptr_t owner70{ 0 };
+            std::uintptr_t key{ 0 };
+            std::uintptr_t selector50{ 0 };
+            std::uintptr_t selector30{ 0 };
+        };
+
+        inline thread_local V6EThreadState g_v6eThreadState{};
+
         template <class T>
         inline bool V6B_TryRead(std::uintptr_t a_address, T& a_out)
         {
@@ -520,6 +549,384 @@ namespace Patches::FormCaching
 
                 spdlog::default_logger()->flush();
             }
+
+            return result;
+        }
+
+        struct V6ESelector50Summary
+        {
+            bool headerOk{ false };
+            std::uint32_t count{ 0 };
+            std::uint32_t scanned{ 0 };
+            std::uint32_t keyMatches{ 0 };
+            std::uint32_t nullMatches{ 0 };
+            std::uint32_t resultMatches{ 0 };
+            std::uint32_t firstNullIndex{ 0xFFFFFFFFu };
+            std::uint32_t firstResultIndex{ 0xFFFFFFFFu };
+        };
+
+        struct V6ESelector30Summary
+        {
+            bool headerOk{ false };
+            std::uint32_t count{ 0 };
+            std::uint32_t scanned{ 0 };
+            std::uint32_t keyMatches{ 0 };
+            std::uint32_t firstFormId{ 0 };
+        };
+
+        inline V6ESelector50Summary V6E_InspectSelector50(
+            std::uintptr_t a_collection,
+            std::uintptr_t a_key,
+            std::uintptr_t a_result)
+        {
+            V6ESelector50Summary summary{};
+
+            if (a_collection == 0) {
+                logger::info(
+                    "V6E_PRODUCER_SOURCE_PROBE selector50 collection=NULL");
+                return summary;
+            }
+
+            std::int32_t storageMode = 0;
+            std::uint32_t count = 0;
+            const bool modeOk = V6B_TryRead(
+                a_collection + 0x10, storageMode);
+            const bool countOk = V6B_TryRead(
+                a_collection + 0x28, count);
+
+            std::uintptr_t storageBase = 0;
+            bool storageOk = false;
+
+            if (modeOk) {
+                if (storageMode < 0) {
+                    storageBase = a_collection + 0x18;
+                    storageOk = true;
+                } else {
+                    storageOk = V6B_TryRead(
+                        a_collection + 0x18, storageBase);
+                }
+            }
+
+            summary.headerOk =
+                modeOk && countOk && storageOk && storageBase != 0;
+            summary.count = count;
+
+            logger::info(
+                "V6E_PRODUCER_SOURCE_PROBE selector50-header "
+                "collection=0x{:X} modeOk={} mode={} countOk={} count={} "
+                "storageOk={} storage=0x{:X}",
+                a_collection,
+                modeOk,
+                storageMode,
+                countOk,
+                count,
+                storageOk,
+                storageBase);
+
+            if (!summary.headerOk) {
+                return summary;
+            }
+
+            constexpr std::uint32_t kScanCap = 4096;
+            const auto scanCount = count < kScanCap ? count : kScanCap;
+
+            for (std::uint32_t i = 0; i < scanCount; ++i) {
+                const auto entry =
+                    storageBase + static_cast<std::uintptr_t>(i) * 0x10;
+
+                std::uintptr_t key = 0;
+                if (!V6B_TryRead(entry, key)) {
+                    continue;
+                }
+
+                ++summary.scanned;
+
+                if (key != a_key) {
+                    continue;
+                }
+
+                ++summary.keyMatches;
+
+                std::uintptr_t value = 0;
+                const bool valueOk = V6B_TryRead(entry + 0x8, value);
+
+                if (valueOk && value == 0) {
+                    ++summary.nullMatches;
+                    if (summary.firstNullIndex == 0xFFFFFFFFu) {
+                        summary.firstNullIndex = i;
+                    }
+                }
+
+                if (valueOk && value == a_result) {
+                    ++summary.resultMatches;
+                    if (summary.firstResultIndex == 0xFFFFFFFFu) {
+                        summary.firstResultIndex = i;
+                    }
+                }
+
+                logger::info(
+                    "V6E_PRODUCER_SOURCE_PROBE selector50-match "
+                    "index={} entry=0x{:X} key=0x{:X} "
+                    "valueOk={} value=0x{:X} resultMatch={}",
+                    i,
+                    entry,
+                    key,
+                    valueOk,
+                    value,
+                    valueOk && value == a_result);
+            }
+
+            logger::info(
+                "V6E_PRODUCER_SOURCE_PROBE selector50-summary "
+                "count={} scanned={} keyMatches={} nullMatches={} "
+                "resultMatches={} firstNull={} firstResult={} truncated={}",
+                summary.count,
+                summary.scanned,
+                summary.keyMatches,
+                summary.nullMatches,
+                summary.resultMatches,
+                summary.firstNullIndex,
+                summary.firstResultIndex,
+                count > kScanCap);
+
+            return summary;
+        }
+
+        inline V6ESelector30Summary V6E_InspectSelector30(
+            std::uintptr_t a_collection,
+            std::uintptr_t a_key)
+        {
+            V6ESelector30Summary summary{};
+
+            if (a_collection == 0) {
+                logger::info(
+                    "V6E_PRODUCER_SOURCE_PROBE selector30 collection=NULL");
+                return summary;
+            }
+
+            std::uint32_t count = 0;
+            const bool countOk = V6B_TryRead(
+                a_collection + 0x20, count);
+
+            std::uintptr_t storageBase = 0;
+            bool storageOk = false;
+
+            if (countOk) {
+                if (count <= 1) {
+                    storageBase = a_collection + 0x10;
+                    storageOk = true;
+                } else {
+                    storageOk = V6B_TryRead(
+                        a_collection + 0x10, storageBase);
+                }
+            }
+
+            summary.headerOk =
+                countOk && storageOk && storageBase != 0;
+            summary.count = count;
+
+            logger::info(
+                "V6E_PRODUCER_SOURCE_PROBE selector30-header "
+                "collection=0x{:X} countOk={} count={} "
+                "storageOk={} storage=0x{:X}",
+                a_collection,
+                countOk,
+                count,
+                storageOk,
+                storageBase);
+
+            if (!summary.headerOk) {
+                return summary;
+            }
+
+            constexpr std::uint32_t kScanCap = 4096;
+            const auto scanCount = count < kScanCap ? count : kScanCap;
+
+            for (std::uint32_t i = 0; i < scanCount; ++i) {
+                const auto entry =
+                    storageBase + static_cast<std::uintptr_t>(i) * 0x10;
+
+                std::uintptr_t key = 0;
+                if (!V6B_TryRead(entry, key)) {
+                    continue;
+                }
+
+                ++summary.scanned;
+
+                if (key != a_key) {
+                    continue;
+                }
+
+                ++summary.keyMatches;
+
+                std::uint32_t formId = 0;
+                const bool formIdOk =
+                    V6B_TryRead(entry + 0x8, formId);
+
+                if (formIdOk && summary.keyMatches == 1) {
+                    summary.firstFormId = formId;
+                }
+
+                logger::info(
+                    "V6E_PRODUCER_SOURCE_PROBE selector30-match "
+                    "index={} entry=0x{:X} key=0x{:X} "
+                    "formIdOk={} formId=0x{:08X}",
+                    i,
+                    entry,
+                    key,
+                    formIdOk,
+                    formId);
+            }
+
+            logger::info(
+                "V6E_PRODUCER_SOURCE_PROBE selector30-summary "
+                "count={} scanned={} keyMatches={} firstFormId=0x{:08X} "
+                "truncated={}",
+                summary.count,
+                summary.scanned,
+                summary.keyMatches,
+                summary.firstFormId,
+                count > kScanCap);
+
+            return summary;
+        }
+
+        inline void* __fastcall V6E_SelectorAccessor(
+            void* a_owner,
+            std::int32_t a_selector)
+        {
+            const auto result =
+                g_hk_V6ESelectorAccessor.call<void*>(a_owner, a_selector);
+
+            auto& state = g_v6eThreadState;
+
+            if (state.active &&
+                reinterpret_cast<std::uintptr_t>(a_owner) == state.owner70) {
+                if (a_selector == 0x50) {
+                    state.selector50 =
+                        reinterpret_cast<std::uintptr_t>(result);
+                } else if (a_selector == 0x30) {
+                    state.selector30 =
+                        reinterpret_cast<std::uintptr_t>(result);
+                }
+            }
+
+            return result;
+        }
+
+        inline void* __fastcall V6E_ProducerLookup(
+            void* a_owner70,
+            void* a_key)
+        {
+            const auto returnAddress =
+                reinterpret_cast<std::uintptr_t>(_ReturnAddress());
+            const auto base = REL::Module::get().base();
+
+            // +2FBA50 is a tail JMP, so +161EC0 sees the original return
+            // address of the +49E58B CALL: imageBase + 0x49E590.
+            const bool exact49E500 =
+                returnAddress == base + 0x49E590;
+
+            if (!exact49E500 ||
+                !g_cacheAuthoritative.load(std::memory_order_acquire)) {
+                return g_hk_V6EProducerLookup.call<void*>(
+                    a_owner70, a_key);
+            }
+
+            const auto previousState = g_v6eThreadState;
+
+            g_v6eThreadState = V6EThreadState{
+                true,
+                reinterpret_cast<std::uintptr_t>(a_owner70),
+                reinterpret_cast<std::uintptr_t>(a_key),
+                0,
+                0
+            };
+
+            const auto result =
+                g_hk_V6EProducerLookup.call<void*>(a_owner70, a_key);
+
+            const auto completedState = g_v6eThreadState;
+            g_v6eThreadState = previousState;
+
+            constexpr std::uintptr_t kKnownObject = 0x02011D07;
+            const auto resultAddress =
+                reinterpret_cast<std::uintptr_t>(result);
+
+            if (resultAddress != kKnownObject) {
+                return result;
+            }
+
+            const auto seenNo =
+                g_v6eKnownResults.fetch_add(
+                    1, std::memory_order_relaxed) + 1;
+
+            logger::info(
+                "V6E_PRODUCER_SOURCE_PROBE result#{} "
+                "caller=0x{:X} owner70=0x{:X} originalOwner=0x{:X} "
+                "key=0x{:X} result=0x{:X} "
+                "selector50=0x{:X} selector30=0x{:X}",
+                seenNo,
+                returnAddress,
+                completedState.owner70,
+                completedState.owner70 >= 0x70
+                    ? completedState.owner70 - 0x70
+                    : 0,
+                completedState.key,
+                resultAddress,
+                completedState.selector50,
+                completedState.selector30);
+
+            V6B_LogCandidateFields(
+                "V6E_PRODUCER_SOURCE_PROBE result-fields",
+                resultAddress);
+
+            const auto s50 = V6E_InspectSelector50(
+                completedState.selector50,
+                completedState.key,
+                resultAddress);
+
+            const auto s30 = V6E_InspectSelector30(
+                completedState.selector30,
+                completedState.key);
+
+            const bool directProven =
+                s50.resultMatches != 0 &&
+                (s50.firstNullIndex == 0xFFFFFFFFu ||
+                 s50.firstResultIndex < s50.firstNullIndex);
+
+            const bool fallbackProven =
+                s50.resultMatches == 0 &&
+                s50.nullMatches != 0 &&
+                completedState.selector30 != 0 &&
+                s30.keyMatches != 0;
+
+            const bool fallbackAttempted =
+                completedState.selector30 != 0;
+
+            const char* source =
+                directProven
+                    ? "SELECTOR50_DIRECT_PROVEN"
+                    : fallbackProven
+                        ? "SELECTOR30_FALLBACK_PROVEN"
+                        : (s50.resultMatches != 0 && fallbackAttempted)
+                            ? "AMBIGUOUS_DIRECT_VALUE_AND_FALLBACK_ATTEMPT"
+                            : "UNRESOLVED";
+
+            logger::info(
+                "V6E_PRODUCER_SOURCE_PROBE classification#{} "
+                "source={} directResultMatches={} directNullMatches={} "
+                "fallbackAttempted={} fallbackKeyMatches={} "
+                "fallbackFirstFormId=0x{:08X}",
+                seenNo,
+                source,
+                s50.resultMatches,
+                s50.nullMatches,
+                fallbackAttempted,
+                s30.keyMatches,
+                s30.firstFormId);
+
+            spdlog::default_logger()->flush();
 
             return result;
         }
@@ -1206,6 +1613,26 @@ namespace Patches::FormCaching
                     "register=+0x179050 direct49E500Return=+0x49E5BC "
                     "(hook={})",
                     static_cast<bool>(g_hk_V6DRegisterHandle));
+            }
+
+            {
+                const auto base = REL::Module::get().base();
+
+                g_hk_V6EProducerLookup = safetyhook::create_inline(
+                    reinterpret_cast<void*>(base + 0x161EC0),
+                    V6E_ProducerLookup);
+
+                g_hk_V6ESelectorAccessor = safetyhook::create_inline(
+                    reinterpret_cast<void*>(base + 0x179250),
+                    V6E_SelectorAccessor);
+
+                logger::info(
+                    "V6E_PRODUCER_SOURCE_PROBE installed: "
+                    "producer=+0x161EC0 selectorAccessor=+0x179250 "
+                    "callerFilter=+0x49E590 knownResult=0x02011D07 "
+                    "(producerHook={} selectorHook={})",
+                    static_cast<bool>(g_hk_V6EProducerLookup),
+                    static_cast<bool>(g_hk_V6ESelectorAccessor));
             }
 #endif
         }
