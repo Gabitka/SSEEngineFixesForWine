@@ -1,5 +1,7 @@
 #pragma once
 
+#include <intrin.h>
+
 #include "form_caching_globals.h"
 #include "form_caching_veh.h"
 
@@ -62,6 +64,217 @@ namespace Patches::FormCaching
 
             g_hk_growB.call<void>(a_this);
         }
+
+#ifdef SKYRIM_AE
+        // V6B_HANDLE_PATH_PROBE
+        // Diagnostic-only observer for the exact New Game path:
+        //   +44C5BC -> +179710 (32-bit handle resolver)
+        //   +44C612 -> +4414C0 (consumer)
+        //
+        // No crash-site patch, no VEH recovery, no executable-byte NOPs.
+        // The hooks are global inline detours, but logging is restricted to the
+        // two exact caller return addresses and only after kDataLoaded made the
+        // form cache authoritative.
+        inline SafetyHookInline g_hk_V6BResolveHandle{};
+        inline SafetyHookInline g_hk_V6BConsumeCandidate{};
+        inline std::atomic<std::uint32_t> g_v6bResolveLogs{ 0 };
+        inline std::atomic<std::uint32_t> g_v6bConsumeLogs{ 0 };
+
+        template <class T>
+        inline bool V6B_TryRead(std::uintptr_t a_address, T& a_out)
+        {
+            if (a_address == 0) {
+                return false;
+            }
+
+            SIZE_T bytesRead = 0;
+            return ReadProcessMemory(
+                       GetCurrentProcess(),
+                       reinterpret_cast<LPCVOID>(a_address),
+                       &a_out,
+                       sizeof(T),
+                       &bytesRead) != FALSE &&
+                   bytesRead == sizeof(T);
+        }
+
+        // V6B_ANOMALY_FILTER
+        // Keep a few baseline records, then retain logging bandwidth for
+        // candidates that look abnormal for this handle-table representation.
+        inline bool V6B_IsSuspiciousCandidate(std::uintptr_t a_candidate)
+        {
+            if (a_candidate == 0) {
+                return false;
+            }
+
+            // The table stores object+0x20 and the resolver subtracts 0x20.
+            // A resolved object pointer that is not even 8-byte aligned is
+            // diagnostically unusual.  The known crash candidate
+            // 0x02011D07 is caught by this test.  Keep this predicate cheap:
+            // do not ReadProcessMemory on every normal callsite hit.
+            return (a_candidate & 0x7) != 0;
+        }
+
+        inline void V6B_LogCandidateFields(
+            std::string_view a_tag,
+            std::uintptr_t a_candidate)
+        {
+            std::uint32_t candidate28 = 0;
+            std::uint8_t candidate1A = 0;
+            std::uintptr_t candidate40 = 0;
+            std::uint8_t pointee1A = 0;
+
+            const bool candidate28Ok =
+                V6B_TryRead(a_candidate + 0x28, candidate28);
+            const bool candidate1AOk =
+                V6B_TryRead(a_candidate + 0x1A, candidate1A);
+            const bool candidate40Ok =
+                V6B_TryRead(a_candidate + 0x40, candidate40);
+            const bool pointee1AOk =
+                candidate40Ok && candidate40 != 0 &&
+                V6B_TryRead(candidate40 + 0x1A, pointee1A);
+
+            logger::info(
+                "{} candidate=0x{:X} cand28Ok={} cand28=0x{:08X} "
+                "cand1AOk={} cand1A=0x{:02X} cand40Ok={} cand40=0x{:X} "
+                "pointee1AOk={} pointee1A=0x{:02X}",
+                a_tag,
+                a_candidate,
+                candidate28Ok,
+                candidate28,
+                candidate1AOk,
+                static_cast<unsigned>(candidate1A),
+                candidate40Ok,
+                candidate40,
+                pointee1AOk,
+                static_cast<unsigned>(pointee1A));
+        }
+
+        inline bool __fastcall V6B_ResolveHandle(
+            std::uint32_t* a_handle,
+            void** a_out)
+        {
+            const auto returnAddress =
+                reinterpret_cast<std::uintptr_t>(_ReturnAddress());
+            const auto base = REL::Module::get().base();
+
+            std::uint32_t handle = 0;
+            const bool handleOk = V6B_TryRead(
+                reinterpret_cast<std::uintptr_t>(a_handle), handle);
+
+            const bool result =
+                g_hk_V6BResolveHandle.call<bool>(a_handle, a_out);
+
+            if (returnAddress != base + 0x44C5C1 ||
+                !g_cacheAuthoritative.load(std::memory_order_acquire)) {
+                return result;
+            }
+
+            std::uintptr_t candidate = 0;
+            const bool outOk = V6B_TryRead(
+                reinterpret_cast<std::uintptr_t>(a_out), candidate);
+
+            const auto seenNo =
+                g_v6bResolveLogs.fetch_add(1, std::memory_order_relaxed);
+            const bool suspicious =
+                outOk && V6B_IsSuspiciousCandidate(candidate);
+
+            // First 8 exact-callsite records establish normal baseline.
+            // After that, only log suspicious candidates. This avoids burning
+            // the diagnostic budget before the user presses New Game.
+            if (seenNo >= 8 && !suspicious) {
+                return result;
+            }
+
+            std::uint32_t entryMeta = 0;
+            std::uintptr_t entryStored = 0;
+            bool entryMetaOk = false;
+            bool entryStoredOk = false;
+            std::uintptr_t entryAddress = 0;
+
+            if (handleOk && handle != 0) {
+                const std::uint32_t index = handle & 0x000FFFFF;
+                entryAddress = base + 0x20FC600 +
+                    static_cast<std::uintptr_t>(index) * 0x10;
+                entryMetaOk = V6B_TryRead(entryAddress, entryMeta);
+                entryStoredOk =
+                    V6B_TryRead(entryAddress + 0x8, entryStored);
+            }
+
+            logger::info(
+                "V6B_HANDLE_PATH_PROBE resolve#{} caller=0x{:X} suspicious={} "
+                "handleOk={} handle=0x{:08X} result={} outOk={} "
+                "candidate=0x{:X} entry=0x{:X} metaOk={} meta=0x{:08X} "
+                "storedOk={} stored=0x{:X}",
+                seenNo + 1,
+                returnAddress,
+                suspicious,
+                handleOk,
+                handle,
+                result,
+                outOk,
+                candidate,
+                entryAddress,
+                entryMetaOk,
+                entryMeta,
+                entryStoredOk,
+                entryStored);
+
+            if (outOk && candidate != 0) {
+                V6B_LogCandidateFields(
+                    "V6B_HANDLE_PATH_PROBE resolve-fields",
+                    candidate);
+            }
+
+            spdlog::default_logger()->flush();
+            return result;
+        }
+
+        inline void* __fastcall V6B_ConsumeCandidate(
+            void** a_slot,
+            float a_value)
+        {
+            const auto returnAddress =
+                reinterpret_cast<std::uintptr_t>(_ReturnAddress());
+            const auto base = REL::Module::get().base();
+
+            if (returnAddress == base + 0x44C617 &&
+                g_cacheAuthoritative.load(std::memory_order_acquire)) {
+                std::uintptr_t candidate = 0;
+                const bool slotOk = V6B_TryRead(
+                    reinterpret_cast<std::uintptr_t>(a_slot),
+                    candidate);
+
+                const auto seenNo =
+                    g_v6bConsumeLogs.fetch_add(1, std::memory_order_relaxed);
+                const bool suspicious =
+                    slotOk && V6B_IsSuspiciousCandidate(candidate);
+
+                if (seenNo < 8 || suspicious) {
+                    logger::info(
+                        "V6B_HANDLE_PATH_PROBE consume#{} caller=0x{:X} "
+                        "suspicious={} slot=0x{:X} slotOk={} "
+                        "candidate=0x{:X} value={}",
+                        seenNo + 1,
+                        returnAddress,
+                        suspicious,
+                        reinterpret_cast<std::uintptr_t>(a_slot),
+                        slotOk,
+                        candidate,
+                        a_value);
+
+                    if (slotOk && candidate != 0) {
+                        V6B_LogCandidateFields(
+                            "V6B_HANDLE_PATH_PROBE consume-fields",
+                            candidate);
+                    }
+
+                    spdlog::default_logger()->flush();
+                }
+            }
+
+            return g_hk_V6BConsumeCandidate.call<void*>(a_slot, a_value);
+        }
+#endif
 
         // v1.22.84: Captured form map inner pointer for cache-update-on-SetAt.
         // The global form map pointer is at RVA +0x20FBB88 (from GetFormByNumericId).
@@ -697,6 +910,27 @@ namespace Patches::FormCaching
             }
             logger::info("form caching: BSTHashMap::SetAt spinlock hooks installed at +0x1945D0, +0x1947C0 (A={}, B={})"sv,
                 static_cast<bool>(g_hk_SetAtA), static_cast<bool>(g_hk_SetAtB));
+
+#ifdef SKYRIM_AE
+            {
+                const auto base = REL::Module::get().base();
+
+                g_hk_V6BResolveHandle = safetyhook::create_inline(
+                    reinterpret_cast<void*>(base + 0x179710),
+                    V6B_ResolveHandle);
+
+                g_hk_V6BConsumeCandidate = safetyhook::create_inline(
+                    reinterpret_cast<void*>(base + 0x4414C0),
+                    V6B_ConsumeCandidate);
+
+                logger::info(
+                    "V6B_HANDLE_PATH_PROBE installed: resolver=+0x179710 "
+                    "consumer=+0x4414C0 caller filters=+0x44C5C1/+0x44C617 "
+                    "(resolverHook={} consumerHook={})",
+                    static_cast<bool>(g_hk_V6BResolveHandle),
+                    static_cast<bool>(g_hk_V6BConsumeCandidate));
+            }
+#endif
         }
 
         // Cached plugins.txt data (parsed once, reused across idempotent calls)
