@@ -1,6 +1,7 @@
 #pragma once
 
 #include <intrin.h>
+#include <string_view>
 
 #include "form_caching_globals.h"
 #include "form_caching_veh.h"
@@ -232,6 +233,204 @@ namespace Patches::FormCaching
                        sizeof(T),
                        &bytesRead) != FALSE &&
                    bytesRead == sizeof(T);
+        }
+
+        // V6N_RUNTIME_CALLSITE_REDIRECT_IDENTITY
+        //
+        // Read-only identity probe for AE +0x692580.
+        //
+        // On-disk exact executable bytes are proven to be:
+        //   E8 AB 61 C4 FF -> +0x2D8730
+        //
+        // V6M observed runtime bytes:
+        //   E8 91 DE 95 BF -> 0x00000000FFFF0416
+        //
+        // This helper NEVER executes the decoded target and NEVER writes code.
+        // It only:
+        //   - reads the five-byte call instruction;
+        //   - decodes an E8 rel32 destination;
+        //   - queries the target memory region;
+        //   - resolves a loaded module if one owns the address;
+        //   - reads a bounded 32-byte prefix via V6B_TryRead.
+        inline void V6N_LogCallsiteSnapshot(std::string_view a_tag)
+        {
+            const auto base =
+                REL::Module::get().base();
+
+            constexpr std::uintptr_t kCallRva = 0x692580;
+            const auto callsite =
+                base + kCallRva;
+
+            std::uint32_t callLo = 0;
+            std::uint8_t callHi = 0;
+            std::uint8_t opcode = 0;
+            std::int32_t rel32 = 0;
+
+            const bool callLoOk =
+                V6B_TryRead(callsite, callLo);
+
+            const bool callHiOk =
+                V6B_TryRead(callsite + 4, callHi);
+
+            const bool opcodeOk =
+                V6B_TryRead(callsite, opcode);
+
+            const bool rel32Ok =
+                V6B_TryRead(callsite + 1, rel32);
+
+            std::uintptr_t target = 0;
+            bool targetDecoded = false;
+
+            if (opcodeOk &&
+                rel32Ok &&
+                opcode == 0xE8) {
+                const auto signedNext =
+                    static_cast<std::int64_t>(
+                        callsite + 5);
+
+                const auto signedTarget =
+                    signedNext +
+                    static_cast<std::int64_t>(rel32);
+
+                target =
+                    static_cast<std::uintptr_t>(
+                        signedTarget);
+
+                targetDecoded = true;
+            }
+
+            MEMORY_BASIC_INFORMATION mbi{};
+            const SIZE_T virtualQuerySize =
+                targetDecoded
+                    ? VirtualQuery(
+                          reinterpret_cast<LPCVOID>(target),
+                          &mbi,
+                          sizeof(mbi))
+                    : 0;
+
+            const bool virtualQueryOk =
+                virtualQuerySize == sizeof(mbi);
+
+            HMODULE targetModule = nullptr;
+
+            const bool moduleOk =
+                targetDecoded &&
+                GetModuleHandleExA(
+                    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                        GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                    reinterpret_cast<LPCSTR>(target),
+                    &targetModule) != FALSE;
+
+            char modulePath[MAX_PATH]{};
+            DWORD modulePathLen = 0;
+
+            if (moduleOk) {
+                modulePathLen =
+                    GetModuleFileNameA(
+                        targetModule,
+                        modulePath,
+                        static_cast<DWORD>(
+                            sizeof(modulePath)));
+            }
+
+            modulePath[sizeof(modulePath) - 1] = '\0';
+
+            std::uint64_t targetQ0 = 0;
+            std::uint64_t targetQ1 = 0;
+            std::uint64_t targetQ2 = 0;
+            std::uint64_t targetQ3 = 0;
+
+            const bool targetQ0Ok =
+                targetDecoded &&
+                V6B_TryRead(
+                    target + 0x00,
+                    targetQ0);
+
+            const bool targetQ1Ok =
+                targetDecoded &&
+                V6B_TryRead(
+                    target + 0x08,
+                    targetQ1);
+
+            const bool targetQ2Ok =
+                targetDecoded &&
+                V6B_TryRead(
+                    target + 0x10,
+                    targetQ2);
+
+            const bool targetQ3Ok =
+                targetDecoded &&
+                V6B_TryRead(
+                    target + 0x18,
+                    targetQ3);
+
+            logger::info(
+                "V6N_RUNTIME_CALLSITE_REDIRECT_IDENTITY tag={} "
+                "callsite=0x{:X} "
+                "callLoOk={} callLo=0x{:08X} "
+                "callHiOk={} callHi=0x{:02X} "
+                "opcodeOk={} opcode=0x{:02X} "
+                "rel32Ok={} rel32={} "
+                "targetDecoded={} target=0x{:X} "
+                "virtualQueryOk={} "
+                "regionBase=0x{:X} "
+                "allocationBase=0x{:X} "
+                "regionSize={} "
+                "state=0x{:X} "
+                "protect=0x{:X} "
+                "allocationProtect=0x{:X} "
+                "type=0x{:X} "
+                "moduleOk={} module=0x{:X} "
+                "modulePathLen={} modulePath='{}' "
+                "targetBytesOk={}/{}/{}/{} "
+                "q0=0x{:016X} q1=0x{:016X} "
+                "q2=0x{:016X} q3=0x{:016X}",
+                a_tag,
+                callsite,
+                callLoOk,
+                callLo,
+                callHiOk,
+                static_cast<unsigned>(callHi),
+                opcodeOk,
+                static_cast<unsigned>(opcode),
+                rel32Ok,
+                rel32,
+                targetDecoded,
+                target,
+                virtualQueryOk,
+                virtualQueryOk
+                    ? reinterpret_cast<std::uintptr_t>(
+                          mbi.BaseAddress)
+                    : 0,
+                virtualQueryOk
+                    ? reinterpret_cast<std::uintptr_t>(
+                          mbi.AllocationBase)
+                    : 0,
+                virtualQueryOk
+                    ? static_cast<std::uint64_t>(
+                          mbi.RegionSize)
+                    : 0,
+                virtualQueryOk ? mbi.State : 0,
+                virtualQueryOk ? mbi.Protect : 0,
+                virtualQueryOk
+                    ? mbi.AllocationProtect
+                    : 0,
+                virtualQueryOk ? mbi.Type : 0,
+                moduleOk,
+                reinterpret_cast<std::uintptr_t>(
+                    targetModule),
+                modulePathLen,
+                modulePath,
+                targetQ0Ok,
+                targetQ1Ok,
+                targetQ2Ok,
+                targetQ3Ok,
+                targetQ0,
+                targetQ1,
+                targetQ2,
+                targetQ3);
+
+            spdlog::default_logger()->flush();
         }
 
         // V6B_ANOMALY_FILTER
@@ -1239,6 +1438,9 @@ namespace Patches::FormCaching
                         owner70,
                         std::memory_order_release,
                         std::memory_order_relaxed)) {
+                    V6N_LogCallsiteSnapshot(
+                        "V6F_TARGET_ARM");
+
                     g_v6hInitItemCallsAtWrite.store(
                         initItemCallsAtWrite, std::memory_order_relaxed);
                     g_v6hTargetInitItemCallsAfterWrite.store(
@@ -1540,6 +1742,9 @@ namespace Patches::FormCaching
                 g_v6gTargetCallsAfterWrite.load(
                     std::memory_order_relaxed);
 
+            V6N_LogCallsiteSnapshot(
+                "V6N_CALLER_POST_CHARACTER");
+
             logger::info(
                 "V6M_CALLER_POST_CHARACTER target#{} global#{} "
                 "return=+0x2B35A8 "
@@ -1642,6 +1847,9 @@ namespace Patches::FormCaching
             const auto dispatcherTargetCalls =
                 g_v6gTargetCallsAfterWrite.load(
                     std::memory_order_relaxed);
+
+            V6N_LogCallsiteSnapshot(
+                "V6N_CHARACTER_POST_BASE");
 
             logger::info(
                 "V6M_CHARACTER_POST_BASE target#{} global#{} "
@@ -2576,9 +2784,15 @@ namespace Patches::FormCaching
             {
                 const auto base = REL::Module::get().base();
 
+                V6N_LogCallsiteSnapshot(
+                    "INSTALL_PRE_V6H");
+
                 g_hk_V6HReferenceInitItem = safetyhook::create_inline(
                     reinterpret_cast<void*>(base + 0x2D8730),
                     V6H_ReferenceInitItem);
+
+                V6N_LogCallsiteSnapshot(
+                    "INSTALL_POST_V6H");
 
                 logger::info(
                     "V6H_INITITEM_LIFECYCLE installed: "
@@ -2669,17 +2883,29 @@ namespace Patches::FormCaching
                         base + 0x2D8738,
                         g_v6mBaseHookQ1AtInstall);
 
+                V6N_LogCallsiteSnapshot(
+                    "INSTALL_PRE_V6M_POSTHOOKS");
+
                 g_hk_V6MCallerPostCharacter =
                     safetyhook::create_mid(
                         reinterpret_cast<void*>(
                             base + 0x2B35A8),
                         V6M_CallerPostCharacter);
 
+                V6N_LogCallsiteSnapshot(
+                    "INSTALL_POST_CALLER_POSTHOOK");
+
+                V6N_LogCallsiteSnapshot(
+                    "INSTALL_PRE_CHARACTER_POSTBASE_HOOK");
+
                 g_hk_V6MCharacterPostBase =
                     safetyhook::create_mid(
                         reinterpret_cast<void*>(
                             base + 0x692585),
                         V6M_CharacterPostBase);
+
+                V6N_LogCallsiteSnapshot(
+                    "INSTALL_POST_CHARACTER_POSTBASE_HOOK");
 
                 logger::info(
                     "V6M_POSTCALL_DECONFLICT installed: "
