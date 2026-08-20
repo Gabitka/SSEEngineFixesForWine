@@ -129,6 +129,18 @@ namespace Patches::FormCaching
         inline SafetyHookInline g_hk_V6FSelector50Writer{};
         inline std::atomic<std::uint32_t> g_v6fBadWrites{ 0 };
 
+        // V6G_LINKEDREF_FIXUP_LIFECYCLE
+        // Observational-only lifecycle probe for AE 1.6.1170 +1580C0.
+        // V6F arms this probe with the exact ExtraDataList owner that received
+        // { key=0, value=0x02011D07 } from the 8-byte XLKR parser.  V6G then
+        // observes whether the native fixup dispatcher is called for that SAME
+        // owner after the raw pair has been written.  No extra engine calls.
+        inline SafetyHookInline g_hk_V6GFixupDispatcher{};
+        inline std::atomic<std::uint64_t> g_v6gDispatcherCalls{ 0 };
+        inline std::atomic<std::uint64_t> g_v6gDispatcherCallsAtWrite{ 0 };
+        inline std::atomic<std::uint64_t> g_v6gTargetCallsAfterWrite{ 0 };
+        inline std::atomic<std::uintptr_t> g_v6gTargetOwner70{ 0 };
+
         template <class T>
         inline bool V6B_TryRead(std::uintptr_t a_address, T& a_out)
         {
@@ -942,6 +954,47 @@ namespace Patches::FormCaching
                 s30.keyMatches,
                 s30.firstFormId);
 
+            // V6G_LINKEDREF_FIXUP_LIFECYCLE summary at the proven bad consume.
+            // If targetCallsAfterWrite is zero here, the target owner never
+            // traversed +1580C0 after V6F observed the XLKR raw write.
+            const auto v6gArmedOwner70 =
+                g_v6gTargetOwner70.load(std::memory_order_acquire);
+            const auto v6gDispatcherCalls =
+                g_v6gDispatcherCalls.load(std::memory_order_relaxed);
+            const auto v6gCallsAtWrite =
+                g_v6gDispatcherCallsAtWrite.load(std::memory_order_relaxed);
+            const auto v6gTargetCalls =
+                g_v6gTargetCallsAfterWrite.load(std::memory_order_relaxed);
+            const auto v6gCallsAfterWrite =
+                v6gDispatcherCalls >= v6gCallsAtWrite
+                    ? v6gDispatcherCalls - v6gCallsAtWrite
+                    : 0;
+
+            const char* v6gLifecycle =
+                v6gArmedOwner70 == 0
+                    ? "TARGET_NOT_ARMED"
+                    : v6gArmedOwner70 != completedState.owner70
+                        ? "ARMED_OWNER_MISMATCH"
+                        : v6gTargetCalls != 0
+                            ? "TARGET_DISPATCHER_SEEN_AFTER_XLKR"
+                            : v6gCallsAfterWrite != 0
+                                ? "OTHER_DISPATCH_ONLY_AFTER_XLKR"
+                                : "NO_DISPATCH_AFTER_XLKR";
+
+            logger::info(
+                "V6G_LINKEDREF_FIXUP_LIFECYCLE summary#{} "
+                "observedOwner70=0x{:X} armedOwner70=0x{:X} "
+                "dispatcherCalls={} callsAtWrite={} callsAfterWrite={} "
+                "targetCallsAfterWrite={} classification={}",
+                seenNo,
+                completedState.owner70,
+                v6gArmedOwner70,
+                v6gDispatcherCalls,
+                v6gCallsAtWrite,
+                v6gCallsAfterWrite,
+                v6gTargetCalls,
+                v6gLifecycle);
+
             spdlog::default_logger()->flush();
 
             return result;
@@ -1003,6 +1056,37 @@ namespace Patches::FormCaching
                 g_hk_V6FSelector50Writer.call<std::uintptr_t>(
                     a_owner, a_value, a_key);
 
+            // V6G_LINKEDREF_FIXUP_LIFECYCLE: arm on the first proven bad
+            // selector50 write.  The V6F owner is the ExtraDataList itself
+            // (TESObjectREFR + 0x70 on the reference lifecycle path).
+            if (g_v6gTargetOwner70.load(std::memory_order_acquire) == 0) {
+                const auto owner70 =
+                    reinterpret_cast<std::uintptr_t>(a_owner);
+                const auto callsAtWrite =
+                    g_v6gDispatcherCalls.load(std::memory_order_relaxed);
+
+                g_v6gDispatcherCallsAtWrite.store(
+                    callsAtWrite, std::memory_order_relaxed);
+                g_v6gTargetCallsAfterWrite.store(
+                    0, std::memory_order_relaxed);
+
+                std::uintptr_t expected = 0;
+                if (g_v6gTargetOwner70.compare_exchange_strong(
+                        expected,
+                        owner70,
+                        std::memory_order_release,
+                        std::memory_order_relaxed)) {
+                    logger::info(
+                        "V6G_LINKEDREF_FIXUP_LIFECYCLE armed "
+                        "owner70=0x{:X} dispatcherCallsAtWrite={} "
+                        "v6fWrite#={} result=0x{:X}",
+                        owner70,
+                        callsAtWrite,
+                        seenNo,
+                        result);
+                }
+            }
+
             logger::info(
                 "V6F_SELECTOR50_WRITER_PROBE post#{} "
                 "caller=0x{:X} callerOffset=+0x{:X} source={} "
@@ -1019,6 +1103,77 @@ namespace Patches::FormCaching
             spdlog::default_logger()->flush();
 
             return result;
+        }
+
+        inline void __fastcall V6G_FixupDispatcher(
+            void* a_extraDataList,
+            void* a_owner)
+        {
+            const auto globalNo =
+                g_v6gDispatcherCalls.fetch_add(
+                    1, std::memory_order_relaxed) + 1;
+
+            const auto owner70 =
+                reinterpret_cast<std::uintptr_t>(a_extraDataList);
+            const auto armedOwner70 =
+                g_v6gTargetOwner70.load(std::memory_order_acquire);
+            const bool isTargetAfterWrite =
+                armedOwner70 != 0 && owner70 == armedOwner70;
+
+            std::uint64_t targetNo = 0;
+            std::uintptr_t returnAddress = 0;
+            std::uintptr_t callerOffset = 0;
+            const char* callerClass = "NOT_TARGET";
+
+            if (isTargetAfterWrite) {
+                targetNo =
+                    g_v6gTargetCallsAfterWrite.fetch_add(
+                        1, std::memory_order_relaxed) + 1;
+                returnAddress =
+                    reinterpret_cast<std::uintptr_t>(_ReturnAddress());
+                const auto base = REL::Module::get().base();
+                callerOffset =
+                    returnAddress >= base ? returnAddress - base : 0;
+                callerClass =
+                    returnAddress == base + 0x2D88F9
+                        ? "REFR_LIFECYCLE_2D88F4"
+                        : returnAddress == base + 0x2B32F5
+                            ? "ALT_LIFECYCLE_2B32F0"
+                            : "OTHER_CALLER";
+
+                logger::info(
+                    "V6G_LINKEDREF_FIXUP_LIFECYCLE pre#{} global#{} "
+                    "caller=0x{:X} callerOffset=+0x{:X} callerClass={} "
+                    "owner70=0x{:X} originalOwner=0x{:X} armedOwner70=0x{:X}",
+                    targetNo,
+                    globalNo,
+                    returnAddress,
+                    callerOffset,
+                    callerClass,
+                    owner70,
+                    reinterpret_cast<std::uintptr_t>(a_owner),
+                    armedOwner70);
+                spdlog::default_logger()->flush();
+            }
+
+            // Exactly one call to the native dispatcher. No recovery, no
+            // selector accessor, no LookupByID, no InitItem replay.
+            g_hk_V6GFixupDispatcher.call<void>(
+                a_extraDataList, a_owner);
+
+            if (isTargetAfterWrite) {
+                logger::info(
+                    "V6G_LINKEDREF_FIXUP_LIFECYCLE post#{} global#{} "
+                    "callerOffset=+0x{:X} callerClass={} "
+                    "owner70=0x{:X} originalOwner=0x{:X}",
+                    targetNo,
+                    globalNo,
+                    callerOffset,
+                    callerClass,
+                    owner70,
+                    reinterpret_cast<std::uintptr_t>(a_owner));
+                spdlog::default_logger()->flush();
+            }
         }
 #endif
 
@@ -1739,6 +1894,22 @@ namespace Patches::FormCaching
                     "XLKRReturns=+0x15730D/+0x15736A "
                     "(hook={})",
                     static_cast<bool>(g_hk_V6FSelector50Writer));
+            }
+
+            {
+                const auto base = REL::Module::get().base();
+
+                g_hk_V6GFixupDispatcher = safetyhook::create_inline(
+                    reinterpret_cast<void*>(base + 0x1580C0),
+                    V6G_FixupDispatcher);
+
+                logger::info(
+                    "V6G_LINKEDREF_FIXUP_LIFECYCLE installed: "
+                    "dispatcher=+0x1580C0 "
+                    "target armed dynamically by V6F bad XLKR writer "
+                    "knownReturns=+0x2D88F9/+0x2B32F5 "
+                    "(hook={})",
+                    static_cast<bool>(g_hk_V6GFixupDispatcher));
             }
 #endif
         }
