@@ -2405,6 +2405,38 @@ namespace Patches::FormCaching
         // first GetFormByNumericId call that sees a non-null form map.
         inline std::atomic<void*> g_formMapInner{ nullptr };
 
+        // V6U_RUNTIME_FORM_CACHE_TRACE
+        // Observational only. Trace runtime 0xFFxxxxxx form cache lifecycle,
+        // especially the V6T-proven failing owner form 0xFF00116A.
+        inline constexpr std::uint32_t kV6UTargetFormId = 0xFF00116Au;
+        inline std::atomic<std::uint64_t> g_v6uSetAtRuntimeLogs{ 0 };
+        inline std::atomic<std::uint64_t> g_v6uAddFormRuntimeLogs{ 0 };
+        inline std::atomic<std::uint64_t> g_v6uRemoveRuntimeLogs{ 0 };
+        inline std::atomic<std::uint64_t> g_v6uAuthoritativeMissLogs{ 0 };
+
+        inline bool V6U_IsRuntimeFormId(std::uint32_t a_formId)
+        {
+            return (a_formId & 0xFF000000u) == 0xFF000000u;
+        }
+
+        inline bool V6U_CacheLookup(
+            std::uint32_t a_formId,
+            RE::TESForm*& a_out)
+        {
+            const std::uint8_t masterId =
+                static_cast<std::uint8_t>((a_formId >> 24) & 0xFFu);
+            const std::uint32_t baseId = a_formId & 0x00FFFFFFu;
+            auto& shard = g_formCache[masterId];
+            std::shared_lock lock(shard.mutex);
+            auto it = shard.map.find(baseId);
+            if (it == shard.map.end()) {
+                a_out = nullptr;
+                return false;
+            }
+            a_out = it->second;
+            return true;
+        }
+
         inline SafetyHookInline g_hk_SetAtA{};
         inline SafetyHookInline g_hk_SetAtB{};
 
@@ -2415,6 +2447,38 @@ namespace Patches::FormCaching
             void* a_this, void* a_key, void* a_value, void* a_extra)
         {
             g_setAtCallCount.fetch_add(1, std::memory_order_relaxed);
+
+            const std::uint32_t v6uFormId =
+                a_key ? *reinterpret_cast<std::uint32_t*>(a_key) : 0u;
+            auto* const v6uFormPtr =
+                a_value ? *reinterpret_cast<RE::TESForm**>(a_value) : nullptr;
+            const bool v6uRuntime = V6U_IsRuntimeFormId(v6uFormId);
+            const auto v6uMapInnerBefore =
+                g_formMapInner.load(std::memory_order_acquire);
+            RE::TESForm* v6uCacheBeforePtr = nullptr;
+            const bool v6uCacheBefore =
+                v6uRuntime && V6U_CacheLookup(v6uFormId, v6uCacheBeforePtr);
+            const auto v6uLogNo = v6uRuntime
+                ? g_v6uSetAtRuntimeLogs.fetch_add(1, std::memory_order_relaxed) + 1
+                : 0;
+            const bool v6uShouldLog = v6uRuntime &&
+                (v6uFormId == kV6UTargetFormId || v6uLogNo <= 256);
+
+            if (v6uShouldLog) {
+                logger::info(
+                    "V6U_RUNTIME_FORM_CACHE_TRACE path=SetAtA phase=PRE "
+                    "runtime#{} formID=0x{:08X} form=0x{:X} aThis=0x{:X} "
+                    "formMapInner=0x{:X} targetMap={} cacheBefore={} "
+                    "cacheBeforePtr=0x{:X}",
+                    v6uLogNo, v6uFormId,
+                    reinterpret_cast<std::uintptr_t>(v6uFormPtr),
+                    reinterpret_cast<std::uintptr_t>(a_this),
+                    reinterpret_cast<std::uintptr_t>(v6uMapInnerBefore),
+                    a_this == v6uMapInnerBefore,
+                    v6uCacheBefore,
+                    reinterpret_cast<std::uintptr_t>(v6uCacheBeforePtr));
+            }
+
             if (g_hashMapSetAtLock.test_and_set(std::memory_order_acquire)) {
                 // Contended — spin with pause + backoff (Sleep(0) yields after 64 spins)
                 g_setAtContentionCount.fetch_add(1, std::memory_order_relaxed);
@@ -2443,6 +2507,27 @@ namespace Patches::FormCaching
                 }
             }
 
+            if (v6uShouldLog) {
+                RE::TESForm* v6uCacheAfterPtr = nullptr;
+                const bool v6uCacheAfter =
+                    V6U_CacheLookup(v6uFormId, v6uCacheAfterPtr);
+                logger::info(
+                    "V6U_RUNTIME_FORM_CACHE_TRACE path=SetAtA phase=POST "
+                    "runtime#{} formID=0x{:08X} form=0x{:X} aThis=0x{:X} "
+                    "formMapInner=0x{:X} targetMap={} cacheBefore={} "
+                    "cacheAfter={} cacheAfterPtr=0x{:X}",
+                    v6uLogNo, v6uFormId,
+                    reinterpret_cast<std::uintptr_t>(v6uFormPtr),
+                    reinterpret_cast<std::uintptr_t>(a_this),
+                    reinterpret_cast<std::uintptr_t>(expectedInner),
+                    a_this == expectedInner,
+                    v6uCacheBefore, v6uCacheAfter,
+                    reinterpret_cast<std::uintptr_t>(v6uCacheAfterPtr));
+                if (v6uFormId == kV6UTargetFormId) {
+                    spdlog::default_logger()->flush();
+                }
+            }
+
             return result;
         }
 
@@ -2450,6 +2535,38 @@ namespace Patches::FormCaching
             void* a_this, void* a_key, void* a_value, void* a_extra)
         {
             g_setAtCallCount.fetch_add(1, std::memory_order_relaxed);
+
+            const std::uint32_t v6uFormId =
+                a_key ? *reinterpret_cast<std::uint32_t*>(a_key) : 0u;
+            auto* const v6uFormPtr =
+                a_value ? *reinterpret_cast<RE::TESForm**>(a_value) : nullptr;
+            const bool v6uRuntime = V6U_IsRuntimeFormId(v6uFormId);
+            const auto v6uMapInnerBefore =
+                g_formMapInner.load(std::memory_order_acquire);
+            RE::TESForm* v6uCacheBeforePtr = nullptr;
+            const bool v6uCacheBefore =
+                v6uRuntime && V6U_CacheLookup(v6uFormId, v6uCacheBeforePtr);
+            const auto v6uLogNo = v6uRuntime
+                ? g_v6uSetAtRuntimeLogs.fetch_add(1, std::memory_order_relaxed) + 1
+                : 0;
+            const bool v6uShouldLog = v6uRuntime &&
+                (v6uFormId == kV6UTargetFormId || v6uLogNo <= 256);
+
+            if (v6uShouldLog) {
+                logger::info(
+                    "V6U_RUNTIME_FORM_CACHE_TRACE path=SetAtB phase=PRE "
+                    "runtime#{} formID=0x{:08X} form=0x{:X} aThis=0x{:X} "
+                    "formMapInner=0x{:X} targetMap={} cacheBefore={} "
+                    "cacheBeforePtr=0x{:X}",
+                    v6uLogNo, v6uFormId,
+                    reinterpret_cast<std::uintptr_t>(v6uFormPtr),
+                    reinterpret_cast<std::uintptr_t>(a_this),
+                    reinterpret_cast<std::uintptr_t>(v6uMapInnerBefore),
+                    a_this == v6uMapInnerBefore,
+                    v6uCacheBefore,
+                    reinterpret_cast<std::uintptr_t>(v6uCacheBeforePtr));
+            }
+
             if (g_hashMapSetAtLock.test_and_set(std::memory_order_acquire)) {
                 g_setAtContentionCount.fetch_add(1, std::memory_order_relaxed);
                 int spins = 0;
@@ -2472,6 +2589,27 @@ namespace Patches::FormCaching
                     std::unique_lock lock(g_formCache[masterId].mutex);
                     g_formCache[masterId].map.insert_or_assign(baseId, formPtr);
                     g_setAtCacheUpdates.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+
+            if (v6uShouldLog) {
+                RE::TESForm* v6uCacheAfterPtr = nullptr;
+                const bool v6uCacheAfter =
+                    V6U_CacheLookup(v6uFormId, v6uCacheAfterPtr);
+                logger::info(
+                    "V6U_RUNTIME_FORM_CACHE_TRACE path=SetAtB phase=POST "
+                    "runtime#{} formID=0x{:08X} form=0x{:X} aThis=0x{:X} "
+                    "formMapInner=0x{:X} targetMap={} cacheBefore={} "
+                    "cacheAfter={} cacheAfterPtr=0x{:X}",
+                    v6uLogNo, v6uFormId,
+                    reinterpret_cast<std::uintptr_t>(v6uFormPtr),
+                    reinterpret_cast<std::uintptr_t>(a_this),
+                    reinterpret_cast<std::uintptr_t>(expectedInner),
+                    a_this == expectedInner,
+                    v6uCacheBefore, v6uCacheAfter,
+                    reinterpret_cast<std::uintptr_t>(v6uCacheAfterPtr));
+                if (v6uFormId == kV6UTargetFormId) {
+                    spdlog::default_logger()->flush();
                 }
             }
 
@@ -2504,6 +2642,22 @@ namespace Patches::FormCaching
             // get reused for string allocations → ASCII data read as pointers →
             // infinite loop in unpatched find sites → freeze).
             if (g_cacheAuthoritative.load(std::memory_order_acquire)) {
+                if (V6U_IsRuntimeFormId(a_formId)) {
+                    const auto missNo =
+                        g_v6uAuthoritativeMissLogs.fetch_add(
+                            1, std::memory_order_relaxed) + 1;
+                    if (a_formId == kV6UTargetFormId || missNo <= 256) {
+                        logger::info(
+                            "V6U_RUNTIME_FORM_CACHE_TRACE path=GetForm "
+                            "authoritativeMiss#{} formID=0x{:08X} "
+                            "master=0x{:02X} base=0x{:06X} returningNull=true",
+                            missNo, a_formId,
+                            static_cast<unsigned>(masterId), baseId);
+                        if (a_formId == kV6UTargetFormId) {
+                            spdlog::default_logger()->flush();
+                        }
+                    }
+                }
                 return nullptr;
             }
 
@@ -2567,7 +2721,30 @@ namespace Patches::FormCaching
 
         inline std::uint64_t FormMap_RemoveAt(RE::BSTHashMap<RE::FormID, RE::TESForm*>* a_self, RE::FormID* a_formIdPtr, void* a_prevValueFunctor)
         {
+            const auto v6uFormId = *a_formIdPtr;
+            RE::TESForm* v6uCacheBeforePtr = nullptr;
+            const bool v6uCacheBefore =
+                V6U_IsRuntimeFormId(v6uFormId) &&
+                V6U_CacheLookup(v6uFormId, v6uCacheBeforePtr);
+
             const auto result = g_hk_RemoveAt.call<std::uint64_t>(a_self, a_formIdPtr, a_prevValueFunctor);
+
+            if (V6U_IsRuntimeFormId(v6uFormId)) {
+                const auto removeNo =
+                    g_v6uRemoveRuntimeLogs.fetch_add(
+                        1, std::memory_order_relaxed) + 1;
+                if (v6uFormId == kV6UTargetFormId || removeNo <= 256) {
+                    logger::info(
+                        "V6U_RUNTIME_FORM_CACHE_TRACE path=RemoveAt "
+                        "runtime#{} formID=0x{:08X} result={} "
+                        "cacheBefore={} cacheBeforePtr=0x{:X}",
+                        removeNo, v6uFormId, result, v6uCacheBefore,
+                        reinterpret_cast<std::uintptr_t>(v6uCacheBeforePtr));
+                    if (v6uFormId == kV6UTargetFormId) {
+                        spdlog::default_logger()->flush();
+                    }
+                }
+            }
 
             const std::uint8_t  masterId = (*a_formIdPtr & 0xFF000000) >> 24;
             const std::uint32_t baseId = (*a_formIdPtr & 0x00FFFFFF);
@@ -2725,6 +2902,31 @@ namespace Patches::FormCaching
             if (!a_form) {
                 g_addFormNullCalls.fetch_add(1, std::memory_order_relaxed);
             } else {
+                const auto v6uFormId = a_form->GetFormID();
+                if (V6U_IsRuntimeFormId(v6uFormId)) {
+                    RE::TESForm* v6uCachedPtr = nullptr;
+                    const bool v6uCacheHas =
+                        V6U_CacheLookup(v6uFormId, v6uCachedPtr);
+                    const auto addNo =
+                        g_v6uAddFormRuntimeLogs.fetch_add(
+                            1, std::memory_order_relaxed) + 1;
+                    if (v6uFormId == kV6UTargetFormId || addNo <= 256) {
+                        logger::info(
+                            "V6U_RUNTIME_FORM_CACHE_TRACE path=AddForm "
+                            "runtime#{} formID=0x{:08X} form=0x{:X} "
+                            "formType=0x{:02X} cacheHas={} cachePtr=0x{:X}",
+                            addNo, v6uFormId,
+                            reinterpret_cast<std::uintptr_t>(a_form),
+                            static_cast<unsigned>(
+                                static_cast<std::uint8_t>(a_form->GetFormType())),
+                            v6uCacheHas,
+                            reinterpret_cast<std::uintptr_t>(v6uCachedPtr));
+                        if (v6uFormId == kV6UTargetFormId) {
+                            spdlog::default_logger()->flush();
+                        }
+                    }
+                }
+
                 auto count = g_addFormCalls.fetch_add(1, std::memory_order_relaxed);
                 // Log the first 20 forms added, then every 10000th
                 if (count < 20 || (count > 0 && count % 10000 == 0)) {
