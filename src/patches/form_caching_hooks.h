@@ -188,6 +188,34 @@ namespace Patches::FormCaching
         inline SafetyHookMid g_hk_V6MCallerPostCharacter{};
         inline SafetyHookMid g_hk_V6MCharacterPostBase{};
 
+        // V6P_PRE_VFUNC10_FIELD90_NULL
+        //
+        // Observational-only mid hook at AE 1.6.1170 +0x692757,
+        // immediately before:
+        //
+        //   mov rcx,[rbx+0x150]
+        //   add rcx,0x128
+        //   mov rax,[rcx]
+        //   call qword ptr [rax+0x10]
+        //
+        // The V6O crash at +0x783642 proved that the +0x10 virtual
+        // target can be +0x783620 and that its [this+0x90] field can
+        // be NULL before a qword read at [field90+0x1F8].
+        //
+        // No register writes, no memory writes, no call replay,
+        // no call suppression, no recovery.
+        inline SafetyHookMid g_hk_V6PPreVfunc10{};
+
+        inline std::atomic<std::uint64_t>
+            g_v6pPreVfunc10Calls{ 0 };
+
+        inline std::atomic<std::uint64_t>
+            g_v6pExpectedVfuncCalls{ 0 };
+
+        inline std::atomic<std::uint64_t>
+            g_v6pField90NullRiskCalls{ 0 };
+
+
         inline std::atomic<std::uint64_t>
             g_v6mCallerPostCharacterCalls{ 0 };
 
@@ -1645,6 +1673,168 @@ namespace Patches::FormCaching
             }
         }
 
+
+        inline void V6P_PreVfunc10(
+            SafetyHookContext& a_ctx)
+        {
+            const auto globalNo =
+                g_v6pPreVfunc10Calls.fetch_add(
+                    1, std::memory_order_relaxed) + 1;
+
+            const auto base =
+                REL::Module::get().base();
+
+            // At +0x692757 RBX is the containing object.
+            // Observational only: never modify a_ctx.
+            const auto ownerObject =
+                static_cast<std::uintptr_t>(a_ctx.rbx);
+
+            std::uintptr_t component = 0;
+
+            const bool componentOk =
+                ownerObject != 0 &&
+                V6B_TryRead(
+                    ownerObject + 0x150,
+                    component);
+
+            const auto subObject =
+                componentOk && component != 0
+                    ? component + 0x128
+                    : 0;
+
+            std::uintptr_t vtable = 0;
+            std::uintptr_t vfunc10 = 0;
+
+            const bool vtableOk =
+                subObject != 0 &&
+                V6B_TryRead(
+                    subObject,
+                    vtable);
+
+            const bool vfunc10Ok =
+                vtableOk &&
+                vtable != 0 &&
+                V6B_TryRead(
+                    vtable + 0x10,
+                    vfunc10);
+
+            std::uint8_t flagA0 = 0;
+            std::uint8_t flagA1 = 0;
+
+            const bool flagA0Ok =
+                subObject != 0 &&
+                V6B_TryRead(
+                    subObject + 0xA0,
+                    flagA0);
+
+            const bool flagA1Ok =
+                subObject != 0 &&
+                V6B_TryRead(
+                    subObject + 0xA1,
+                    flagA1);
+
+            std::uintptr_t field90 = 0;
+
+            const bool field90Ok =
+                subObject != 0 &&
+                V6B_TryRead(
+                    subObject + 0x90,
+                    field90);
+
+            std::uint64_t field1F8 = 0;
+
+            const bool field1F8Ok =
+                field90Ok &&
+                field90 != 0 &&
+                V6B_TryRead(
+                    field90 + 0x1F8,
+                    field1F8);
+
+            const auto expectedVfunc =
+                base + 0x783620;
+
+            const bool isExpectedVfunc =
+                vfunc10Ok &&
+                vfunc10 == expectedVfunc;
+
+            const bool wouldUseField90 =
+                flagA0Ok &&
+                (flagA0 == 0 ||
+                 (flagA1Ok && flagA1 != 0));
+
+            const bool field90Null =
+                field90Ok &&
+                field90 == 0;
+
+            const bool exactRisk =
+                isExpectedVfunc &&
+                field90Null;
+
+            const auto expectedNo =
+                isExpectedVfunc
+                    ? g_v6pExpectedVfuncCalls.fetch_add(
+                          1, std::memory_order_relaxed) + 1
+                    : 0;
+
+            const auto riskNo =
+                exactRisk
+                    ? g_v6pField90NullRiskCalls.fetch_add(
+                          1, std::memory_order_relaxed) + 1
+                    : 0;
+
+            // Bound ordinary logging, but ALWAYS log the exact
+            // +0x783620 / field90-NULL risk case.
+            const bool shouldLog =
+                globalNo <= 32 ||
+                (isExpectedVfunc && expectedNo <= 64) ||
+                exactRisk;
+
+            if (!shouldLog) {
+                return;
+            }
+
+            logger::info(
+                "V6P_PRE_VFUNC10_FIELD90_NULL "
+                "global#{} expectedVfunc#{} risk#{} "
+                "owner=0x{:X} "
+                "componentOk={} component=0x{:X} "
+                "subObject=0x{:X} "
+                "vtableOk={} vtable=0x{:X} "
+                "vfunc10Ok={} vfunc10=0x{:X} "
+                "expectedVfunc=0x{:X} isExpectedVfunc={} "
+                "flagA0Ok={} flagA0=0x{:02X} "
+                "flagA1Ok={} flagA1=0x{:02X} "
+                "wouldUseField90={} "
+                "field90Ok={} field90=0x{:X} "
+                "field90Null={} "
+                "field1F8Ok={} field1F8=0x{:016X}",
+                globalNo,
+                expectedNo,
+                riskNo,
+                ownerObject,
+                componentOk,
+                component,
+                subObject,
+                vtableOk,
+                vtable,
+                vfunc10Ok,
+                vfunc10,
+                expectedVfunc,
+                isExpectedVfunc,
+                flagA0Ok,
+                static_cast<unsigned>(flagA0),
+                flagA1Ok,
+                static_cast<unsigned>(flagA1),
+                wouldUseField90,
+                field90Ok,
+                field90,
+                field90Null,
+                field1F8Ok,
+                field1F8);
+
+            spdlog::default_logger()->flush();
+        }
+
         inline void V6M_CallerPostCharacter(
             SafetyHookContext& a_ctx)
         {
@@ -2906,6 +3096,87 @@ namespace Patches::FormCaching
 
                 V6N_LogCallsiteSnapshot(
                     "INSTALL_POST_CHARACTER_POSTBASE_HOOK");
+
+
+                // V6P hook site is an exact instruction boundary:
+                //
+                // +0x692757  mov rcx,[rbx+0x150]
+                // +0x69275E  add rcx,0x128
+                // +0x692765  mov rax,[rcx]
+                // +0x692768  call qword ptr [rax+0x10]
+                //
+                // Guard the native bytes BEFORE SafetyHook touches
+                // the first instruction.
+                std::uint64_t v6pSiteQ0 = 0;
+                std::uint64_t v6pSiteQ1 = 0;
+                std::uint64_t v6pSiteQ2 = 0;
+
+                const bool v6pQ0Ok =
+                    V6B_TryRead(
+                        base + 0x692757,
+                        v6pSiteQ0);
+
+                const bool v6pQ1Ok =
+                    V6B_TryRead(
+                        base + 0x69275E,
+                        v6pSiteQ1);
+
+                const bool v6pQ2Ok =
+                    V6B_TryRead(
+                        base + 0x692765,
+                        v6pSiteQ2);
+
+                constexpr std::uint64_t
+                    kV6PExpectedQ0 =
+                        0x48000001508B8B48ULL;
+
+                constexpr std::uint64_t
+                    kV6PExpectedQ1 =
+                        0x4800000128C18148ULL;
+
+                constexpr std::uint64_t
+                    kV6PExpectedQ2 =
+                        0x8B481050FF018B48ULL;
+
+                const bool v6pSiteExact =
+                    v6pQ0Ok &&
+                    v6pQ1Ok &&
+                    v6pQ2Ok &&
+                    v6pSiteQ0 == kV6PExpectedQ0 &&
+                    v6pSiteQ1 == kV6PExpectedQ1 &&
+                    v6pSiteQ2 == kV6PExpectedQ2;
+
+                if (!v6pSiteExact) {
+                    logger::error(
+                        "V6P_PRE_VFUNC10_FIELD90_NULL NOT installed: "
+                        "site byte mismatch "
+                        "q0Ok={} q0=0x{:016X} "
+                        "q1Ok={} q1=0x{:016X} "
+                        "q2Ok={} q2=0x{:016X}",
+                        v6pQ0Ok,
+                        v6pSiteQ0,
+                        v6pQ1Ok,
+                        v6pSiteQ1,
+                        v6pQ2Ok,
+                        v6pSiteQ2);
+                } else {
+                    g_hk_V6PPreVfunc10 =
+                        safetyhook::create_mid(
+                            reinterpret_cast<void*>(
+                                base + 0x692757),
+                            V6P_PreVfunc10);
+                }
+
+                logger::info(
+                    "V6P_PRE_VFUNC10_FIELD90_NULL installed: "
+                    "site=+0x692757 "
+                    "crashVfunc=+0x783620 "
+                    "field90=+0x90 field1F8=+0x1F8 "
+                    "siteExact={} observationalOnly=true "
+                    "(hook={})",
+                    v6pSiteExact,
+                    static_cast<bool>(
+                        g_hk_V6PPreVfunc10));
 
                 logger::info(
                     "V6M_POSTCALL_DECONFLICT installed: "
