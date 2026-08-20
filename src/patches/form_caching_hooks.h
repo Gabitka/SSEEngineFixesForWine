@@ -2409,6 +2409,11 @@ namespace Patches::FormCaching
         // Observational only. Trace runtime 0xFFxxxxxx form cache lifecycle,
         // especially the V6T-proven failing owner form 0xFF00116A.
         inline constexpr std::uint32_t kV6UTargetFormId = 0xFF00116Au;
+
+        // V6V_TARGET_CALLER_TRACE
+        // Observational only. For the exact V6T/V6U target 0xFF00116A,
+        // record caller identity and RemoveAt map identity. No extra engine
+        // lookups, no register/memory writes, no result substitution.
         inline std::atomic<std::uint64_t> g_v6uSetAtRuntimeLogs{ 0 };
         inline std::atomic<std::uint64_t> g_v6uAddFormRuntimeLogs{ 0 };
         inline std::atomic<std::uint64_t> g_v6uRemoveRuntimeLogs{ 0 };
@@ -2483,6 +2488,26 @@ namespace Patches::FormCaching
                 : 0;
             const bool v6uShouldLog = v6uRuntime &&
                 (v6uFormId == kV6UTargetFormId || v6uLogNo <= 256);
+
+            if (v6uFormId == kV6UTargetFormId) {
+                const auto v6vCaller =
+                    reinterpret_cast<std::uintptr_t>(_ReturnAddress());
+                const auto v6vBase = REL::Module::get().base();
+                const auto v6vCallerRva =
+                    v6vCaller >= v6vBase ? v6vCaller - v6vBase : 0;
+                logger::info(
+                    "V6V_TARGET_CALLER_TRACE path=SetAtA "
+                    "caller=0x{:X} callerRva=+0x{:X} "
+                    "aThis=0x{:X} formMapInner=0x{:X} targetMap={} "
+                    "form=0x{:X} keyReadOk={} valueReadOk={}",
+                    v6vCaller, v6vCallerRva,
+                    reinterpret_cast<std::uintptr_t>(a_this),
+                    reinterpret_cast<std::uintptr_t>(v6uMapInnerBefore),
+                    a_this == v6uMapInnerBefore,
+                    reinterpret_cast<std::uintptr_t>(v6uFormPtr),
+                    v6uKeyReadOk, v6uValueReadOk);
+                spdlog::default_logger()->flush();
+            }
 
             if (v6uShouldLog) {
                 logger::info(
@@ -2577,6 +2602,26 @@ namespace Patches::FormCaching
                 : 0;
             const bool v6uShouldLog = v6uRuntime &&
                 (v6uFormId == kV6UTargetFormId || v6uLogNo <= 256);
+
+            if (v6uFormId == kV6UTargetFormId) {
+                const auto v6vCaller =
+                    reinterpret_cast<std::uintptr_t>(_ReturnAddress());
+                const auto v6vBase = REL::Module::get().base();
+                const auto v6vCallerRva =
+                    v6vCaller >= v6vBase ? v6vCaller - v6vBase : 0;
+                logger::info(
+                    "V6V_TARGET_CALLER_TRACE path=SetAtB "
+                    "caller=0x{:X} callerRva=+0x{:X} "
+                    "aThis=0x{:X} formMapInner=0x{:X} targetMap={} "
+                    "form=0x{:X} keyReadOk={} valueReadOk={}",
+                    v6vCaller, v6vCallerRva,
+                    reinterpret_cast<std::uintptr_t>(a_this),
+                    reinterpret_cast<std::uintptr_t>(v6uMapInnerBefore),
+                    a_this == v6uMapInnerBefore,
+                    reinterpret_cast<std::uintptr_t>(v6uFormPtr),
+                    v6uKeyReadOk, v6uValueReadOk);
+                spdlog::default_logger()->flush();
+            }
 
             if (v6uShouldLog) {
                 logger::info(
@@ -2675,6 +2720,20 @@ namespace Patches::FormCaching
                     const auto missNo =
                         g_v6uAuthoritativeMissLogs.fetch_add(
                             1, std::memory_order_relaxed) + 1;
+                    if (a_formId == kV6UTargetFormId) {
+                        const auto v6vCaller =
+                            reinterpret_cast<std::uintptr_t>(_ReturnAddress());
+                        const auto v6vBase = REL::Module::get().base();
+                        const auto v6vCallerRva =
+                            v6vCaller >= v6vBase ? v6vCaller - v6vBase : 0;
+                        logger::info(
+                            "V6V_TARGET_CALLER_TRACE path=GetForm "
+                            "miss#{} caller=0x{:X} callerRva=+0x{:X} "
+                            "formID=0x{:08X}",
+                            missNo, v6vCaller, v6vCallerRva, a_formId);
+                        spdlog::default_logger()->flush();
+                    }
+
                     if (a_formId == kV6UTargetFormId || missNo <= 256) {
                         logger::info(
                             "V6U_RUNTIME_FORM_CACHE_TRACE path=GetForm "
@@ -2756,7 +2815,39 @@ namespace Patches::FormCaching
                 V6U_IsRuntimeFormId(v6uFormId) &&
                 V6U_CacheLookup(v6uFormId, v6uCacheBeforePtr);
 
+            const auto v6vCaller =
+                reinterpret_cast<std::uintptr_t>(_ReturnAddress());
+            const auto v6vBase = REL::Module::get().base();
+            const auto v6vCallerRva =
+                v6vCaller >= v6vBase ? v6vCaller - v6vBase : 0;
+            void* const v6vFormMapInner =
+                g_formMapInner.load(std::memory_order_acquire);
+            void* const v6vFormMap =
+                v6vFormMapInner
+                    ? reinterpret_cast<void*>(
+                          reinterpret_cast<std::uintptr_t>(v6vFormMapInner) - 8)
+                    : nullptr;
+
             const auto result = g_hk_RemoveAt.call<std::uint64_t>(a_self, a_formIdPtr, a_prevValueFunctor);
+
+            if (v6uFormId == kV6UTargetFormId) {
+                logger::info(
+                    "V6V_TARGET_CALLER_TRACE path=RemoveAt "
+                    "caller=0x{:X} callerRva=+0x{:X} "
+                    "aSelf=0x{:X} formMap=0x{:X} formMapInner=0x{:X} "
+                    "selfIsFormMap={} selfIsInner={} prevFunctor=0x{:X} "
+                    "result={} cacheBefore={} cacheBeforePtr=0x{:X}",
+                    v6vCaller, v6vCallerRva,
+                    reinterpret_cast<std::uintptr_t>(a_self),
+                    reinterpret_cast<std::uintptr_t>(v6vFormMap),
+                    reinterpret_cast<std::uintptr_t>(v6vFormMapInner),
+                    reinterpret_cast<void*>(a_self) == v6vFormMap,
+                    reinterpret_cast<void*>(a_self) == v6vFormMapInner,
+                    reinterpret_cast<std::uintptr_t>(a_prevValueFunctor),
+                    result, v6uCacheBefore,
+                    reinterpret_cast<std::uintptr_t>(v6uCacheBeforePtr));
+                spdlog::default_logger()->flush();
+            }
 
             if (V6U_IsRuntimeFormId(v6uFormId)) {
                 const auto removeNo =
@@ -2939,6 +3030,24 @@ namespace Patches::FormCaching
                     const auto addNo =
                         g_v6uAddFormRuntimeLogs.fetch_add(
                             1, std::memory_order_relaxed) + 1;
+                    if (v6uFormId == kV6UTargetFormId) {
+                        const auto v6vCaller =
+                            reinterpret_cast<std::uintptr_t>(_ReturnAddress());
+                        const auto v6vBase = REL::Module::get().base();
+                        const auto v6vCallerRva =
+                            v6vCaller >= v6vBase ? v6vCaller - v6vBase : 0;
+                        logger::info(
+                            "V6V_TARGET_CALLER_TRACE path=AddForm "
+                            "caller=0x{:X} callerRva=+0x{:X} "
+                            "formID=0x{:08X} form=0x{:X} formType=0x{:02X}",
+                            v6vCaller, v6vCallerRva,
+                            v6uFormId,
+                            reinterpret_cast<std::uintptr_t>(a_form),
+                            static_cast<unsigned>(
+                                static_cast<std::uint8_t>(a_form->GetFormType())));
+                        spdlog::default_logger()->flush();
+                    }
+
                     if (v6uFormId == kV6UTargetFormId || addNo <= 256) {
                         logger::info(
                             "V6U_RUNTIME_FORM_CACHE_TRACE path=AddForm "
