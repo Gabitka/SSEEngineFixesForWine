@@ -158,6 +158,20 @@ namespace Patches::FormCaching
         //   slot 0x13        = base + 0x692560
         //
         // No InitItem replay, no selector mutation, no recovery.
+        // V6L_CHARACTER_CALLSITE
+        // Observational-only mid hook at AE 1.6.1170 +0x2B35A2.
+        // Static instruction:
+        //   call qword ptr [rax+0x98]
+        // where RCX=RBX=this and RAX=[RBX] vtable.
+        // 0x98 / 8 = Character virtual slot 0x13.
+        //
+        // V6J Character entry inline hook remains disabled.
+        // No replay, mutation, recovery, or register modification.
+        inline SafetyHookMid g_hk_V6LCharacterCallsite{};
+        inline std::atomic<std::uint64_t> g_v6lCharacterCallsiteCalls{ 0 };
+        inline std::atomic<std::uint64_t>
+            g_v6lTargetCharacterCallsiteCallsAfterWrite{ 0 };
+
         inline SafetyHookInline g_hk_V6JCharacterInitItem{};
         inline std::atomic<std::uint64_t> g_v6jCharacterInitItemCalls{ 0 };
         inline std::atomic<std::uint64_t> g_v6jCharacterCallsAtWrite{ 0 };
@@ -1389,6 +1403,80 @@ namespace Patches::FormCaching
             }
         }
 
+        inline void V6L_CharacterCallsite(
+            SafetyHookContext& a_ctx)
+        {
+            const auto globalNo =
+                g_v6lCharacterCallsiteCalls.fetch_add(
+                    1, std::memory_order_relaxed) + 1;
+
+            const auto ownerObject =
+                static_cast<std::uintptr_t>(a_ctx.rcx);
+
+            const auto armedOwner70 =
+                g_v6gTargetOwner70.load(
+                    std::memory_order_acquire);
+
+            const auto targetObject =
+                armedOwner70 >= 0x70
+                    ? armedOwner70 - 0x70
+                    : 0;
+
+            if (targetObject == 0 ||
+                ownerObject != targetObject) {
+                return;
+            }
+
+            const auto targetNo =
+                g_v6lTargetCharacterCallsiteCallsAfterWrite.fetch_add(
+                    1, std::memory_order_relaxed) + 1;
+
+            const auto vtable =
+                static_cast<std::uintptr_t>(a_ctx.rax);
+
+            std::uintptr_t slot13 = 0;
+
+            const bool slot13Ok =
+                vtable != 0 &&
+                V6B_TryRead(
+                    vtable + 0x98,
+                    slot13);
+
+            const auto base =
+                REL::Module::get().base();
+
+            const auto baseTargetCalls =
+                g_v6hTargetInitItemCallsAfterWrite.load(
+                    std::memory_order_relaxed);
+
+            const auto dispatcherTargetCalls =
+                g_v6gTargetCallsAfterWrite.load(
+                    std::memory_order_relaxed);
+
+            logger::info(
+                "V6L_CHARACTER_CALLSITE target#{} global#{} "
+                "object=0x{:X} owner70=0x{:X} "
+                "rcx=0x{:X} rbx=0x{:X} "
+                "raxVtable=0x{:X} "
+                "slot13Ok={} slot13=0x{:X} "
+                "expectedSlot13=0x{:X} "
+                "baseTargetCalls={} dispatcherTargetCalls={}",
+                targetNo,
+                globalNo,
+                ownerObject,
+                armedOwner70,
+                static_cast<std::uintptr_t>(a_ctx.rcx),
+                static_cast<std::uintptr_t>(a_ctx.rbx),
+                vtable,
+                slot13Ok,
+                slot13,
+                base + 0x692560,
+                baseTargetCalls,
+                dispatcherTargetCalls);
+
+            spdlog::default_logger()->flush();
+        }
+
         inline void __fastcall V6J_CharacterInitItem(void* a_owner)
         {
             const auto globalNo =
@@ -2303,6 +2391,31 @@ namespace Patches::FormCaching
                         "V6JEntryInlineHook=false observationalOnly=true");
                 }
             }
+            {
+                const auto base =
+                    REL::Module::get().base();
+
+                constexpr std::uintptr_t
+                    kV6LCharacterCallsiteRva =
+                        0x2B35A2;
+
+                g_hk_V6LCharacterCallsite =
+                    safetyhook::create_mid(
+                        reinterpret_cast<void*>(
+                            base + kV6LCharacterCallsiteRva),
+                        V6L_CharacterCallsite);
+
+                logger::info(
+                    "V6L_CHARACTER_CALLSITE installed: "
+                    "callsite=+0x2B35A2 "
+                    "instruction=call_[vtable+0x98] "
+                    "slot=0x13 "
+                    "V6JEntryInlineHook=false "
+                    "observationalOnly=true (hook={})",
+                    static_cast<bool>(
+                        g_hk_V6LCharacterCallsite));
+            }
+
 #endif
         }
 
