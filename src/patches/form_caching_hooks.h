@@ -2467,16 +2467,23 @@ namespace Patches::FormCaching
         //   +0x1DDC61 -> +0x1E1CF0, post at +0x1DDC66, form in RSI
         //   +0x1E160E -> +0x1E1CF0, post at +0x1E1613, form in R14
         //
-        // The native insert has already returned at each hook point.  We only
-        // read the preserved form pointer, its formID, RAX/AL, and current
-        // custom-cache state.  No register writes, no memory writes, no call
-        // replay, no result substitution, no native lookup, no cache mutation.
+        // The native insert has already returned at each hook point. V6Z logs
+        // the preserved form pointer, formID, RAX/AL, and PRE-mirror cache state.
+        // V70 then mirrors successful runtime-form inserts into g_formCache only.
+        // No register writes, no engine-memory writes, no call replay, no result
+        // substitution, and no native lookup are performed by these post-call hooks.
         inline SafetyHookMid g_hk_V6ZInsertPost1DDC15{};
         inline SafetyHookMid g_hk_V6ZInsertPost1DDC66{};
         inline SafetyHookMid g_hk_V6ZInsertPost1E1613{};
         inline std::atomic<std::uint64_t> g_v6zInsertPost1DDC15Logs{ 0 };
         inline std::atomic<std::uint64_t> g_v6zInsertPost1DDC66Logs{ 0 };
         inline std::atomic<std::uint64_t> g_v6zInsertPost1E1613Logs{ 0 };
+
+        // V70_CANONICAL_RUNTIME_INSERT_CACHE_MIRROR
+        // Repair-side counters only; the existing V6Z counters remain diagnostic.
+        inline std::atomic<std::uint64_t> g_v70RuntimeInsertMirrors{ 0 };
+        inline std::atomic<std::uint64_t> g_v70TargetInsertMirrors{ 0 };
+        inline std::atomic<std::uint64_t> g_v70NativeResultRejects{ 0 };
 
         inline void V6Z_LogNativeInsertPost(
             SafetyHookContext& a_ctx,
@@ -2506,29 +2513,112 @@ namespace Patches::FormCaching
             const bool exactTarget =
                 formId == kV6UTargetFormId;
 
-            if (!exactTarget && runtimeNo > 128) {
-                return;
+            const auto nativeResultAl =
+                static_cast<std::uint8_t>(a_ctx.rax);
+
+            // Preserve V6Z as a PRE-mirror observation. Logging is bounded, but
+            // the V70 coherence repair below is NOT bounded by this log throttle.
+            const bool shouldLogV6Z =
+                exactTarget || runtimeNo <= 128;
+
+            if (shouldLogV6Z) {
+                logger::info(
+                    "V6Z_NATIVE_INSERT_POSTCALL_TRACE "
+                    "site=+0x{:X} runtime#{} exactTarget={} "
+                    "nativeResultRax=0x{:X} nativeResultAl=0x{:02X} "
+                    "formID=0x{:08X} form=0x{:X} "
+                    "cacheHas={} cachePtr=0x{:X} "
+                    "cacheAuthoritative={}",
+                    a_siteRva,
+                    runtimeNo,
+                    exactTarget,
+                    static_cast<std::uintptr_t>(a_ctx.rax),
+                    static_cast<unsigned>(nativeResultAl),
+                    formId,
+                    a_form,
+                    cacheHas,
+                    reinterpret_cast<std::uintptr_t>(cachePtr),
+                    g_cacheAuthoritative.load(
+                        std::memory_order_acquire));
             }
 
-            logger::info(
-                "V6Z_NATIVE_INSERT_POSTCALL_TRACE "
-                "site=+0x{:X} runtime#{} exactTarget={} "
-                "nativeResultRax=0x{:X} nativeResultAl=0x{:02X} "
-                "formID=0x{:08X} form=0x{:X} "
-                "cacheHas={} cachePtr=0x{:X} "
-                "cacheAuthoritative={}",
-                a_siteRva,
-                runtimeNo,
-                exactTarget,
-                static_cast<std::uintptr_t>(a_ctx.rax),
-                static_cast<unsigned>(
-                    static_cast<std::uint8_t>(a_ctx.rax)),
-                formId,
-                a_form,
-                cacheHas,
-                reinterpret_cast<std::uintptr_t>(cachePtr),
-                g_cacheAuthoritative.load(
-                    std::memory_order_acquire));
+            // V70_CANONICAL_RUNTIME_INSERT_CACHE_MIRROR
+            //
+            // V6Y statically proved these three post-call sites are canonical
+            // global form-map insertion callsites. V6Z runtime proved the crash
+            // target is inserted successfully at +0x1DDC66 with AL=1 while the
+            // authoritative custom cache remains empty. Mirror only successful
+            // 0xFFxxxxxx runtime inserts, AFTER the native call has completed.
+            // RemoveAt already erases the same cache entry on native removal.
+            bool mirrored = false;
+            bool cacheAfter = cacheHas;
+            RE::TESForm* cacheAfterPtr = cachePtr;
+            std::uint64_t mirrorNo = 0;
+
+            if (nativeResultAl == 0x01) {
+                const auto masterId =
+                    static_cast<std::uint8_t>((formId >> 24) & 0xFFu);
+                const auto baseId =
+                    static_cast<std::uint32_t>(formId & 0x00FFFFFFu);
+                auto* const formPtr =
+                    reinterpret_cast<RE::TESForm*>(a_form);
+
+                {
+                    auto& shard = g_formCache[masterId];
+                    std::unique_lock lock(shard.mutex);
+                    shard.map.insert_or_assign(baseId, formPtr);
+                }
+
+                mirrored = true;
+                mirrorNo =
+                    g_v70RuntimeInsertMirrors.fetch_add(
+                        1, std::memory_order_relaxed) + 1;
+
+                if (exactTarget) {
+                    g_v70TargetInsertMirrors.fetch_add(
+                        1, std::memory_order_relaxed);
+                }
+
+                cacheAfter =
+                    V6U_CacheLookup(formId, cacheAfterPtr);
+            } else {
+                g_v70NativeResultRejects.fetch_add(
+                    1, std::memory_order_relaxed);
+            }
+
+            if (mirrored && (exactTarget || mirrorNo <= 128)) {
+                logger::info(
+                    "V70_CANONICAL_RUNTIME_INSERT_CACHE_MIRROR "
+                    "site=+0x{:X} mirror#{} exactTarget={} "
+                    "nativeResultAl=0x{:02X} "
+                    "formID=0x{:08X} form=0x{:X} "
+                    "cacheBefore={} cacheBeforePtr=0x{:X} "
+                    "cacheAfter={} cacheAfterPtr=0x{:X} "
+                    "cacheAuthoritative={}",
+                    a_siteRva,
+                    mirrorNo,
+                    exactTarget,
+                    static_cast<unsigned>(nativeResultAl),
+                    formId,
+                    a_form,
+                    cacheHas,
+                    reinterpret_cast<std::uintptr_t>(cachePtr),
+                    cacheAfter,
+                    reinterpret_cast<std::uintptr_t>(cacheAfterPtr),
+                    g_cacheAuthoritative.load(
+                        std::memory_order_acquire));
+            }
+
+            if (!mirrored && exactTarget) {
+                logger::warn(
+                    "V70_CANONICAL_RUNTIME_INSERT_CACHE_MIRROR "
+                    "TARGET_NOT_MIRRORED site=+0x{:X} "
+                    "nativeResultAl=0x{:02X} formID=0x{:08X} form=0x{:X}",
+                    a_siteRva,
+                    static_cast<unsigned>(nativeResultAl),
+                    formId,
+                    a_form);
+            }
 
             if (exactTarget) {
                 spdlog::default_logger()->flush();
