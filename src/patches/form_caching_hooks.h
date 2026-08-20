@@ -2295,17 +2295,12 @@ namespace Patches::FormCaching
                         "V6J_CHARACTER_INITITEM_LIFECYCLE NOT installed: "
                         "runtime slot13 mismatch");
                 } else {
-                    g_hk_V6JCharacterInitItem =
-                        safetyhook::create_inline(
-                            reinterpret_cast<void*>(expectedSlot13),
-                            V6J_CharacterInitItem);
-
                     logger::info(
-                        "V6J_CHARACTER_INITITEM_LIFECYCLE installed: "
+                        "V6K_CHARACTER_ENTRYHOOK_DECONFLICT active: "
                         "characterInitItem=+0x692560 "
-                        "vtable=+0x18A5558 slot=0x13 "
-                        "observationalOnly=true (hook={})",
-                        static_cast<bool>(g_hk_V6JCharacterInitItem));
+                        "callerCall=+0x2B35A2 return=+0x2B35A8 "
+                        "referenceInitItem=+0x2D8730 "
+                        "V6JEntryInlineHook=false observationalOnly=true");
                 }
             }
 #endif
