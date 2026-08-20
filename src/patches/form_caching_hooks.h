@@ -151,6 +151,18 @@ namespace Patches::FormCaching
         inline std::atomic<std::uint64_t> g_v6hInitItemCallsAtWrite{ 0 };
         inline std::atomic<std::uint64_t> g_v6hTargetInitItemCallsAfterWrite{ 0 };
 
+        // V6J_CHARACTER_INITITEM_LIFECYCLE
+        // Observational-only probe for the actual Character vtable slot 0x13
+        // identified for the V6F-armed target on AE 1.6.1170:
+        //   Character vtable = base + 0x18A5558
+        //   slot 0x13        = base + 0x692560
+        //
+        // No InitItem replay, no selector mutation, no recovery.
+        inline SafetyHookInline g_hk_V6JCharacterInitItem{};
+        inline std::atomic<std::uint64_t> g_v6jCharacterInitItemCalls{ 0 };
+        inline std::atomic<std::uint64_t> g_v6jCharacterCallsAtWrite{ 0 };
+        inline std::atomic<std::uint64_t> g_v6jCharacterTargetCallsAfterWrite{ 0 };
+
         template <class T>
         inline bool V6B_TryRead(std::uintptr_t a_address, T& a_out)
         {
@@ -1047,6 +1059,49 @@ namespace Patches::FormCaching
                 v6gTargetCalls,
                 v6hLifecycle);
 
+            const auto v6jCharacterCalls =
+                g_v6jCharacterInitItemCalls.load(std::memory_order_relaxed);
+            const auto v6jCharacterCallsAtWrite =
+                g_v6jCharacterCallsAtWrite.load(std::memory_order_relaxed);
+            const auto v6jCharacterCallsAfterWrite =
+                v6jCharacterCalls >= v6jCharacterCallsAtWrite
+                    ? v6jCharacterCalls - v6jCharacterCallsAtWrite
+                    : 0;
+            const auto v6jCharacterTargetCalls =
+                g_v6jCharacterTargetCallsAfterWrite.load(
+                    std::memory_order_relaxed);
+
+            const char* v6jLifecycle =
+                v6gArmedOwner70 == 0
+                    ? "TARGET_NOT_ARMED"
+                    : v6hTargetObject != v6hObservedObject
+                        ? "ARMED_OWNER_MISMATCH"
+                        : v6jCharacterTargetCalls == 0
+                            ? "TARGET_CHARACTER_INITITEM_OMITTED"
+                            : v6gTargetCalls != 0
+                                ? "TARGET_CHARACTER_FIXUP_REACHED"
+                                : v6hTargetInitItemCalls != 0
+                                    ? "TARGET_CHARACTER_INITITEM_BASE_REACHED_NO_FIXUP"
+                                    : "TARGET_CHARACTER_INITITEM_NO_BASE_NO_FIXUP";
+
+            logger::info(
+                "V6J_CHARACTER_INITITEM_LIFECYCLE summary#{} "
+                "observedObject=0x{:X} targetObject=0x{:X} "
+                "characterCalls={} callsAtWrite={} callsAfterWrite={} "
+                "targetCharacterCallsAfterWrite={} "
+                "targetBaseInitItemCallsAfterWrite={} "
+                "targetDispatcherCallsAfterWrite={} classification={}",
+                seenNo,
+                v6hObservedObject,
+                v6hTargetObject,
+                v6jCharacterCalls,
+                v6jCharacterCallsAtWrite,
+                v6jCharacterCallsAfterWrite,
+                v6jCharacterTargetCalls,
+                v6hTargetInitItemCalls,
+                v6gTargetCalls,
+                v6jLifecycle);
+
             spdlog::default_logger()->flush();
 
             return result;
@@ -1134,9 +1189,38 @@ namespace Patches::FormCaching
                         initItemCallsAtWrite, std::memory_order_relaxed);
                     g_v6hTargetInitItemCallsAfterWrite.store(
                         0, std::memory_order_relaxed);
+                    g_v6jCharacterCallsAtWrite.store(
+                        g_v6jCharacterInitItemCalls.load(std::memory_order_relaxed),
+                        std::memory_order_relaxed);
+                    g_v6jCharacterTargetCallsAfterWrite.store(
+                        0, std::memory_order_relaxed);
 
                     const auto targetObject =
                         owner70 >= 0x70 ? owner70 - 0x70 : 0;
+
+                    std::uintptr_t v6jTargetVtable = 0;
+                    std::uintptr_t v6jTargetSlot13 = 0;
+                    const bool v6jTargetVtableOk =
+                        V6B_TryRead(targetObject, v6jTargetVtable);
+                    const bool v6jTargetSlot13Ok =
+                        v6jTargetVtableOk &&
+                        V6B_TryRead(
+                            v6jTargetVtable +
+                                0x13 * sizeof(std::uintptr_t),
+                            v6jTargetSlot13);
+
+                    logger::info(
+                        "V6J_CHARACTER_INITITEM_LIFECYCLE armed "
+                        "object=0x{:X} owner70=0x{:X} "
+                        "vtableOk={} vtable=0x{:X} "
+                        "slot13Ok={} slot13=0x{:X}",
+                        targetObject,
+                        owner70,
+                        v6jTargetVtableOk,
+                        v6jTargetVtable,
+                        v6jTargetSlot13Ok,
+                        v6jTargetSlot13);
+
                     logger::info(
                         "V6H_INITITEM_LIFECYCLE armed "
                         "owner70=0x{:X} targetObject=0x{:X} "
@@ -1303,6 +1387,102 @@ namespace Patches::FormCaching
                     armedOwner70);
                 spdlog::default_logger()->flush();
             }
+        }
+
+        inline void __fastcall V6J_CharacterInitItem(void* a_owner)
+        {
+            const auto globalNo =
+                g_v6jCharacterInitItemCalls.fetch_add(
+                    1, std::memory_order_relaxed) + 1;
+
+            const auto ownerObject =
+                reinterpret_cast<std::uintptr_t>(a_owner);
+            const auto armedOwner70 =
+                g_v6gTargetOwner70.load(std::memory_order_acquire);
+            const auto targetObject =
+                armedOwner70 >= 0x70 ? armedOwner70 - 0x70 : 0;
+            const bool isTargetAfterWrite =
+                targetObject != 0 && ownerObject == targetObject;
+
+            if (!isTargetAfterWrite) {
+                g_hk_V6JCharacterInitItem.call<void>(a_owner);
+                return;
+            }
+
+            const auto targetNo =
+                g_v6jCharacterTargetCallsAfterWrite.fetch_add(
+                    1, std::memory_order_relaxed) + 1;
+
+            const auto returnAddress =
+                reinterpret_cast<std::uintptr_t>(_ReturnAddress());
+            const auto base = REL::Module::get().base();
+            const auto callerOffset =
+                returnAddress >= base ? returnAddress - base : 0;
+
+            std::uintptr_t vtable = 0;
+            std::uintptr_t slot13 = 0;
+            const bool vtableOk =
+                V6B_TryRead(ownerObject, vtable);
+            const bool slot13Ok =
+                vtableOk &&
+                V6B_TryRead(
+                    vtable + 0x13 * sizeof(std::uintptr_t),
+                    slot13);
+
+            const auto baseBefore =
+                g_v6hTargetInitItemCallsAfterWrite.load(
+                    std::memory_order_relaxed);
+            const auto dispatcherBefore =
+                g_v6gTargetCallsAfterWrite.load(
+                    std::memory_order_relaxed);
+
+            logger::info(
+                "V6J_CHARACTER_INITITEM_LIFECYCLE pre#{} global#{} "
+                "caller=0x{:X} callerOffset=+0x{:X} "
+                "object=0x{:X} owner70=0x{:X} "
+                "vtableOk={} vtable=0x{:X} "
+                "slot13Ok={} slot13=0x{:X} "
+                "baseCallsBefore={} dispatcherCallsBefore={}",
+                targetNo,
+                globalNo,
+                returnAddress,
+                callerOffset,
+                ownerObject,
+                armedOwner70,
+                vtableOk,
+                vtable,
+                slot13Ok,
+                slot13,
+                baseBefore,
+                dispatcherBefore);
+            spdlog::default_logger()->flush();
+
+            // Exactly one call to the original Character slot-13 method.
+            // Observational only: no replay, no mutation, no recovery.
+            g_hk_V6JCharacterInitItem.call<void>(a_owner);
+
+            const auto baseAfter =
+                g_v6hTargetInitItemCallsAfterWrite.load(
+                    std::memory_order_relaxed);
+            const auto dispatcherAfter =
+                g_v6gTargetCallsAfterWrite.load(
+                    std::memory_order_relaxed);
+
+            logger::info(
+                "V6J_CHARACTER_INITITEM_LIFECYCLE post#{} global#{} "
+                "callerOffset=+0x{:X} object=0x{:X} owner70=0x{:X} "
+                "baseCallsBefore={} baseCallsAfter={} "
+                "dispatcherCallsBefore={} dispatcherCallsAfter={}",
+                targetNo,
+                globalNo,
+                callerOffset,
+                ownerObject,
+                armedOwner70,
+                baseBefore,
+                baseAfter,
+                dispatcherBefore,
+                dispatcherAfter);
+            spdlog::default_logger()->flush();
         }
 #endif
 
@@ -2054,6 +2234,79 @@ namespace Patches::FormCaching
                     "targetObject=armedOwner70-0x70 observationalOnly=true "
                     "(hook={})",
                     static_cast<bool>(g_hk_V6HReferenceInitItem));
+            }
+
+            {
+                const auto base = REL::Module::get().base();
+                constexpr std::uintptr_t kCharacterVtableRva = 0x18A5558;
+                constexpr std::uintptr_t kCharacterInitItemRva = 0x692560;
+                constexpr std::uintptr_t kSlot13Offset =
+                    0x13 * sizeof(std::uintptr_t);
+
+                std::uintptr_t slot13 = 0;
+                const bool slot13Ok =
+                    V6B_TryRead(
+                        base + kCharacterVtableRva + kSlot13Offset,
+                        slot13);
+                const auto expectedSlot13 =
+                    base + kCharacterInitItemRva;
+
+                std::uint64_t q0 = 0;
+                std::uint64_t q1 = 0;
+                std::uint64_t q2 = 0;
+                std::uint64_t q3 = 0;
+                const bool q0Ok =
+                    V6B_TryRead(expectedSlot13 + 0x00, q0);
+                const bool q1Ok =
+                    V6B_TryRead(expectedSlot13 + 0x08, q1);
+                const bool q2Ok =
+                    V6B_TryRead(expectedSlot13 + 0x10, q2);
+                const bool q3Ok =
+                    V6B_TryRead(expectedSlot13 + 0x18, q3);
+
+                logger::info(
+                    "V6J_CHARACTER_INITITEM_LIFECYCLE runtime-slot "
+                    "vtable=+0x{:X} slot=0x13 slotOk={} "
+                    "slot13=0x{:X} expected=0x{:X}",
+                    kCharacterVtableRva,
+                    slot13Ok,
+                    slot13,
+                    expectedSlot13);
+
+                logger::info(
+                    "V6J_CHARACTER_INITITEM_LIFECYCLE runtime-bytes "
+                    "addr=0x{:X} "
+                    "q0Ok={} q0=0x{:016X} "
+                    "q1Ok={} q1=0x{:016X} "
+                    "q2Ok={} q2=0x{:016X} "
+                    "q3Ok={} q3=0x{:016X}",
+                    expectedSlot13,
+                    q0Ok,
+                    q0,
+                    q1Ok,
+                    q1,
+                    q2Ok,
+                    q2,
+                    q3Ok,
+                    q3);
+
+                if (!slot13Ok || slot13 != expectedSlot13) {
+                    logger::error(
+                        "V6J_CHARACTER_INITITEM_LIFECYCLE NOT installed: "
+                        "runtime slot13 mismatch");
+                } else {
+                    g_hk_V6JCharacterInitItem =
+                        safetyhook::create_inline(
+                            reinterpret_cast<void*>(expectedSlot13),
+                            V6J_CharacterInitItem);
+
+                    logger::info(
+                        "V6J_CHARACTER_INITITEM_LIFECYCLE installed: "
+                        "characterInitItem=+0x692560 "
+                        "vtable=+0x18A5558 slot=0x13 "
+                        "observationalOnly=true (hook={})",
+                        static_cast<bool>(g_hk_V6JCharacterInitItem));
+                }
             }
 #endif
         }
