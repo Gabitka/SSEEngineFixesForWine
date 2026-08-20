@@ -81,6 +81,8 @@ namespace Patches::FormCaching
         inline std::atomic<std::uint32_t> g_v6bConsumeLogs{ 0 };
         inline SafetyHookInline g_hk_V6CAssignHandleSlot{};
         inline std::atomic<std::uint32_t> g_v6cInterestingStores{ 0 };
+        inline SafetyHookInline g_hk_V6DRegisterHandle{};
+        inline std::atomic<std::uint32_t> g_v6dInterestingRegs{ 0 };
 
         template <class T>
         inline bool V6B_TryRead(std::uintptr_t a_address, T& a_out)
@@ -401,6 +403,118 @@ namespace Patches::FormCaching
                 if (object != 0) {
                     V6B_LogCandidateFields(
                         "V6C_HANDLE_REG_PROBE post-fields",
+                        object);
+                }
+
+                spdlog::default_logger()->flush();
+            }
+
+            return result;
+        }
+
+        // V6D_REGISTRATION_CALLER_PROBE
+        // Diagnostic-only observer at the pointer->handle registration entry.
+        //
+        // AE 1.6.1170 +179050 ABI:
+        //   RCX = uint32_t* output handle
+        //   RDX = object pointer
+        //   RAX = output-handle pointer on return
+        //
+        // We are discovering the immediate producer of the known bad object.
+        // Do not filter by caller: record suspicious unaligned objects and
+        // always retain the historically stable object 0x02011D07.
+        inline std::uint32_t* __fastcall V6D_RegisterHandle(
+            std::uint32_t* a_outHandle,
+            void* a_object)
+        {
+            const auto returnAddress =
+                reinterpret_cast<std::uintptr_t>(_ReturnAddress());
+            const auto base = REL::Module::get().base();
+            const auto object =
+                reinterpret_cast<std::uintptr_t>(a_object);
+            const auto outAddress =
+                reinterpret_cast<std::uintptr_t>(a_outHandle);
+
+            constexpr std::uintptr_t kKnownObject = 0x02011D07;
+
+            const bool authoritative =
+                g_cacheAuthoritative.load(std::memory_order_acquire);
+            const bool knownObject = object == kKnownObject;
+            const bool suspiciousObject =
+                object != 0 && V6B_IsSuspiciousCandidate(object);
+            const bool direct49E500 =
+                returnAddress == base + 0x49E5BC;
+
+            bool interesting =
+                authoritative && (knownObject || suspiciousObject);
+
+            const auto seenNo =
+                interesting
+                    ? g_v6dInterestingRegs.fetch_add(
+                          1, std::memory_order_relaxed)
+                    : 0;
+
+            // Never suppress the known object. Cap other unaligned objects.
+            if (interesting && !knownObject && seenNo >= 32) {
+                interesting = false;
+            }
+
+            std::uint32_t outBefore = 0;
+            bool outBeforeOk = false;
+
+            if (interesting) {
+                outBeforeOk = V6B_TryRead(outAddress, outBefore);
+
+                logger::info(
+                    "V6D_REGISTRATION_CALLER_PROBE pre#{} "
+                    "caller=0x{:X} direct49E500={} "
+                    "knownObject={} suspiciousObject={} "
+                    "out=0x{:X} outBeforeOk={} outBefore=0x{:08X} "
+                    "object=0x{:X}",
+                    seenNo + 1,
+                    returnAddress,
+                    direct49E500,
+                    knownObject,
+                    suspiciousObject,
+                    outAddress,
+                    outBeforeOk,
+                    outBefore,
+                    object);
+
+                if (object != 0) {
+                    V6B_LogCandidateFields(
+                        "V6D_REGISTRATION_CALLER_PROBE pre-fields",
+                        object);
+                }
+
+                spdlog::default_logger()->flush();
+            }
+
+            const auto result =
+                g_hk_V6DRegisterHandle.call<std::uint32_t*>(
+                    a_outHandle, a_object);
+
+            if (interesting) {
+                std::uint32_t outAfter = 0;
+                const bool outAfterOk =
+                    V6B_TryRead(outAddress, outAfter);
+
+                logger::info(
+                    "V6D_REGISTRATION_CALLER_PROBE post#{} "
+                    "caller=0x{:X} direct49E500={} "
+                    "outAfterOk={} outAfter=0x{:08X} return=0x{:X} "
+                    "object=0x{:X}",
+                    seenNo + 1,
+                    returnAddress,
+                    direct49E500,
+                    outAfterOk,
+                    outAfter,
+                    reinterpret_cast<std::uintptr_t>(result),
+                    object);
+
+                if (object != 0) {
+                    V6B_LogCandidateFields(
+                        "V6D_REGISTRATION_CALLER_PROBE post-fields",
                         object);
                 }
 
@@ -1078,6 +1192,20 @@ namespace Patches::FormCaching
                     "callerFilter=+0x179162 targetIndex=0x5E55B "
                     "(hook={})",
                     static_cast<bool>(g_hk_V6CAssignHandleSlot));
+            }
+
+            {
+                const auto base = REL::Module::get().base();
+
+                g_hk_V6DRegisterHandle = safetyhook::create_inline(
+                    reinterpret_cast<void*>(base + 0x179050),
+                    V6D_RegisterHandle);
+
+                logger::info(
+                    "V6D_REGISTRATION_CALLER_PROBE installed: "
+                    "register=+0x179050 direct49E500Return=+0x49E5BC "
+                    "(hook={})",
+                    static_cast<bool>(g_hk_V6DRegisterHandle));
             }
 #endif
         }
