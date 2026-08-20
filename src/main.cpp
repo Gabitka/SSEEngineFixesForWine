@@ -36,6 +36,64 @@ void MessageHandler(SKSE::MessagingInterface::Message* a_msg)
     switch (a_msg->type) {
     case SKSE::MessagingInterface::kDataLoaded:
         {
+            // V6A_NATIVE_PREWARM
+            // Diagnostic A/B: preserve the engine's native magic-static code and
+            // force one controlled first access before New Game. No JG patch,
+            // no manual memset, and no manual guard write.
+            if (Settings::Patches::bFormCaching.GetValue()) {
+                const auto imgBase = REL::Module::get().base();
+
+                auto* guard = reinterpret_cast<volatile std::int32_t*>(
+                    imgBase + 0x3257ED8);
+                auto* initFlag = reinterpret_cast<volatile std::uint8_t*>(
+                    imgBase + 0x3257ED0);
+                auto* tail = reinterpret_cast<volatile std::uint64_t*>(
+                    imgBase + 0x3257DD0);
+
+                const auto guardBefore = *guard;
+                const auto flagBefore = *initFlag;
+                const auto tail0Before = tail[0];
+                const auto tail31Before = tail[31];
+
+                logger::info(
+                    "V6A_NATIVE_PREWARM before: guard={} flag={} "
+                    "tail0=0x{:X} tail31=0x{:X}",
+                    guardBefore,
+                    static_cast<unsigned>(flagBefore),
+                    tail0Before,
+                    tail31Before);
+                spdlog::default_logger()->flush();
+
+                using MagicStaticAccessor = void* (*)();
+                const auto accessor = reinterpret_cast<MagicStaticAccessor>(
+                    imgBase + 0xCEE130);
+                void* const returned = accessor();
+
+                const auto guardAfter = *guard;
+                const auto flagAfter = *initFlag;
+                const auto tail0After = tail[0];
+                const auto tail31After = tail[31];
+                const auto returnedAddr =
+                    reinterpret_cast<std::uintptr_t>(returned);
+                const auto expectedAddr = imgBase + 0x31D7DD0;
+
+                logger::info(
+                    "V6A_NATIVE_PREWARM after: returned=0x{:X} "
+                    "expected=0x{:X} guard={} flag={} "
+                    "tail0=0x{:X} tail31=0x{:X}",
+                    returnedAddr,
+                    expectedAddr,
+                    guardAfter,
+                    static_cast<unsigned>(flagAfter),
+                    tail0After,
+                    tail31After);
+
+                if (returnedAddr != expectedAddr) {
+                    logger::error(
+                        "V6A_NATIVE_PREWARM unexpected accessor result");
+                }
+                spdlog::default_logger()->flush();
+            }
             // v1.22.0: Stop loading monitor and log final pipeline state
             Patches::EditorIdCache::LoadingMonitor::Stop();
             Patches::EditorIdCache::LoadingMonitor::LogFinalState();
