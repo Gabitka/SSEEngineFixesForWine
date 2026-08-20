@@ -141,6 +141,16 @@ namespace Patches::FormCaching
         inline std::atomic<std::uint64_t> g_v6gTargetCallsAfterWrite{ 0 };
         inline std::atomic<std::uintptr_t> g_v6gTargetOwner70{ 0 };
 
+        // V6H_INITITEM_LIFECYCLE
+        // Observational-only probe for the TESObjectREFR/reference-family
+        // InitItemImpl entry at AE 1.6.1170 +0x2D8730. V6F/V6G arm the
+        // exact target dynamically; targetObject = armedOwner70 - 0x70.
+        // No InitItem replay, no selector mutation, no recovery.
+        inline SafetyHookInline g_hk_V6HReferenceInitItem{};
+        inline std::atomic<std::uint64_t> g_v6hInitItemCalls{ 0 };
+        inline std::atomic<std::uint64_t> g_v6hInitItemCallsAtWrite{ 0 };
+        inline std::atomic<std::uint64_t> g_v6hTargetInitItemCallsAfterWrite{ 0 };
+
         template <class T>
         inline bool V6B_TryRead(std::uintptr_t a_address, T& a_out)
         {
@@ -995,6 +1005,48 @@ namespace Patches::FormCaching
                 v6gTargetCalls,
                 v6gLifecycle);
 
+            const auto v6hInitItemCalls =
+                g_v6hInitItemCalls.load(std::memory_order_relaxed);
+            const auto v6hInitItemCallsAtWrite =
+                g_v6hInitItemCallsAtWrite.load(std::memory_order_relaxed);
+            const auto v6hTargetInitItemCalls =
+                g_v6hTargetInitItemCallsAfterWrite.load(std::memory_order_relaxed);
+            const auto v6hInitItemCallsAfterWrite =
+                v6hInitItemCalls >= v6hInitItemCallsAtWrite
+                    ? v6hInitItemCalls - v6hInitItemCallsAtWrite
+                    : 0;
+            const auto v6hTargetObject =
+                v6gArmedOwner70 >= 0x70 ? v6gArmedOwner70 - 0x70 : 0;
+            const auto v6hObservedObject =
+                completedState.owner70 >= 0x70 ? completedState.owner70 - 0x70 : 0;
+
+            const char* v6hLifecycle =
+                v6gArmedOwner70 == 0
+                    ? "TARGET_NOT_ARMED"
+                    : v6hTargetObject != v6hObservedObject
+                        ? "ARMED_OWNER_MISMATCH"
+                        : v6gTargetCalls != 0
+                            ? "TARGET_FIXUP_REACHED"
+                            : v6hTargetInitItemCalls != 0
+                                ? "TARGET_INITITEM_EARLY_EXIT"
+                                : "TARGET_INITITEM_OMITTED";
+
+            logger::info(
+                "V6H_INITITEM_LIFECYCLE summary#{} "
+                "observedObject=0x{:X} targetObject=0x{:X} "
+                "initItemCalls={} callsAtWrite={} callsAfterWrite={} "
+                "targetInitItemCallsAfterWrite={} "
+                "targetDispatcherCallsAfterWrite={} classification={}",
+                seenNo,
+                v6hObservedObject,
+                v6hTargetObject,
+                v6hInitItemCalls,
+                v6hInitItemCallsAtWrite,
+                v6hInitItemCallsAfterWrite,
+                v6hTargetInitItemCalls,
+                v6gTargetCalls,
+                v6hLifecycle);
+
             spdlog::default_logger()->flush();
 
             return result;
@@ -1064,6 +1116,8 @@ namespace Patches::FormCaching
                     reinterpret_cast<std::uintptr_t>(a_owner);
                 const auto callsAtWrite =
                     g_v6gDispatcherCalls.load(std::memory_order_relaxed);
+                const auto initItemCallsAtWrite =
+                    g_v6hInitItemCalls.load(std::memory_order_relaxed);
 
                 g_v6gDispatcherCallsAtWrite.store(
                     callsAtWrite, std::memory_order_relaxed);
@@ -1076,6 +1130,22 @@ namespace Patches::FormCaching
                         owner70,
                         std::memory_order_release,
                         std::memory_order_relaxed)) {
+                    g_v6hInitItemCallsAtWrite.store(
+                        initItemCallsAtWrite, std::memory_order_relaxed);
+                    g_v6hTargetInitItemCallsAfterWrite.store(
+                        0, std::memory_order_relaxed);
+
+                    const auto targetObject =
+                        owner70 >= 0x70 ? owner70 - 0x70 : 0;
+                    logger::info(
+                        "V6H_INITITEM_LIFECYCLE armed "
+                        "owner70=0x{:X} targetObject=0x{:X} "
+                        "initItemCallsAtWrite={} v6fWrite#={}",
+                        owner70,
+                        targetObject,
+                        initItemCallsAtWrite,
+                        seenNo);
+
                     logger::info(
                         "V6G_LINKEDREF_FIXUP_LIFECYCLE armed "
                         "owner70=0x{:X} dispatcherCallsAtWrite={} "
@@ -1172,6 +1242,65 @@ namespace Patches::FormCaching
                     callerClass,
                     owner70,
                     reinterpret_cast<std::uintptr_t>(a_owner));
+                spdlog::default_logger()->flush();
+            }
+        }
+
+        inline void __fastcall V6H_ReferenceInitItem(void* a_owner)
+        {
+            const auto globalNo =
+                g_v6hInitItemCalls.fetch_add(
+                    1, std::memory_order_relaxed) + 1;
+
+            const auto ownerObject =
+                reinterpret_cast<std::uintptr_t>(a_owner);
+            const auto armedOwner70 =
+                g_v6gTargetOwner70.load(std::memory_order_acquire);
+            const auto targetObject =
+                armedOwner70 >= 0x70 ? armedOwner70 - 0x70 : 0;
+            const bool isTargetAfterWrite =
+                targetObject != 0 && ownerObject == targetObject;
+
+            std::uint64_t targetNo = 0;
+            std::uintptr_t returnAddress = 0;
+            std::uintptr_t callerOffset = 0;
+
+            if (isTargetAfterWrite) {
+                targetNo =
+                    g_v6hTargetInitItemCallsAfterWrite.fetch_add(
+                        1, std::memory_order_relaxed) + 1;
+                returnAddress =
+                    reinterpret_cast<std::uintptr_t>(_ReturnAddress());
+                const auto base = REL::Module::get().base();
+                callerOffset =
+                    returnAddress >= base ? returnAddress - base : 0;
+
+                logger::info(
+                    "V6H_INITITEM_LIFECYCLE pre#{} global#{} "
+                    "caller=0x{:X} callerOffset=+0x{:X} "
+                    "object=0x{:X} owner70=0x{:X}",
+                    targetNo,
+                    globalNo,
+                    returnAddress,
+                    callerOffset,
+                    ownerObject,
+                    armedOwner70);
+                spdlog::default_logger()->flush();
+            }
+
+            // Exactly one call to the original reference InitItemImpl.
+            // Observational only: no replay, no mutation, no recovery.
+            g_hk_V6HReferenceInitItem.call<void>(a_owner);
+
+            if (isTargetAfterWrite) {
+                logger::info(
+                    "V6H_INITITEM_LIFECYCLE post#{} global#{} "
+                    "callerOffset=+0x{:X} object=0x{:X} owner70=0x{:X}",
+                    targetNo,
+                    globalNo,
+                    callerOffset,
+                    ownerObject,
+                    armedOwner70);
                 spdlog::default_logger()->flush();
             }
         }
@@ -1910,6 +2039,21 @@ namespace Patches::FormCaching
                     "knownReturns=+0x2D88F9/+0x2B32F5 "
                     "(hook={})",
                     static_cast<bool>(g_hk_V6GFixupDispatcher));
+            }
+
+            {
+                const auto base = REL::Module::get().base();
+
+                g_hk_V6HReferenceInitItem = safetyhook::create_inline(
+                    reinterpret_cast<void*>(base + 0x2D8730),
+                    V6H_ReferenceInitItem);
+
+                logger::info(
+                    "V6H_INITITEM_LIFECYCLE installed: "
+                    "referenceInitItem=+0x2D8730 "
+                    "targetObject=armedOwner70-0x70 observationalOnly=true "
+                    "(hook={})",
+                    static_cast<bool>(g_hk_V6HReferenceInitItem));
             }
 #endif
         }
