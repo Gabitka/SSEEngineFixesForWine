@@ -2459,6 +2459,112 @@ namespace Patches::FormCaching
                    bytesRead == sizeof(T);
         }
 
+        // V6Z_NATIVE_INSERT_POSTCALL_TRACE
+        //
+        // Observational-only post-call probes for the three AE 1.6.1170
+        // canonical form-map insertion callsites statically confirmed by V6Y:
+        //   +0x1DDC10 -> +0x1E1CF0, post at +0x1DDC15, form in RSI
+        //   +0x1DDC61 -> +0x1E1CF0, post at +0x1DDC66, form in RSI
+        //   +0x1E160E -> +0x1E1CF0, post at +0x1E1613, form in R14
+        //
+        // The native insert has already returned at each hook point.  We only
+        // read the preserved form pointer, its formID, RAX/AL, and current
+        // custom-cache state.  No register writes, no memory writes, no call
+        // replay, no result substitution, no native lookup, no cache mutation.
+        inline SafetyHookMid g_hk_V6ZInsertPost1DDC15{};
+        inline SafetyHookMid g_hk_V6ZInsertPost1DDC66{};
+        inline SafetyHookMid g_hk_V6ZInsertPost1E1613{};
+        inline std::atomic<std::uint64_t> g_v6zInsertPost1DDC15Logs{ 0 };
+        inline std::atomic<std::uint64_t> g_v6zInsertPost1DDC66Logs{ 0 };
+        inline std::atomic<std::uint64_t> g_v6zInsertPost1E1613Logs{ 0 };
+
+        inline void V6Z_LogNativeInsertPost(
+            SafetyHookContext& a_ctx,
+            std::uintptr_t a_form,
+            std::uintptr_t a_siteRva,
+            std::atomic<std::uint64_t>& a_counter)
+        {
+            std::uint32_t formId = 0;
+            const bool formIdOk =
+                a_form != 0 &&
+                V6U_TryRead(
+                    reinterpret_cast<const void*>(a_form + 0x14),
+                    formId);
+
+            if (!formIdOk || !V6U_IsRuntimeFormId(formId)) {
+                return;
+            }
+
+            const auto runtimeNo =
+                a_counter.fetch_add(
+                    1, std::memory_order_relaxed) + 1;
+
+            RE::TESForm* cachePtr = nullptr;
+            const bool cacheHas =
+                V6U_CacheLookup(formId, cachePtr);
+
+            const bool exactTarget =
+                formId == kV6UTargetFormId;
+
+            if (!exactTarget && runtimeNo > 128) {
+                return;
+            }
+
+            logger::info(
+                "V6Z_NATIVE_INSERT_POSTCALL_TRACE "
+                "site=+0x{:X} runtime#{} exactTarget={} "
+                "nativeResultRax=0x{:X} nativeResultAl=0x{:02X} "
+                "formID=0x{:08X} form=0x{:X} "
+                "cacheHas={} cachePtr=0x{:X} "
+                "cacheAuthoritative={}",
+                a_siteRva,
+                runtimeNo,
+                exactTarget,
+                static_cast<std::uintptr_t>(a_ctx.rax),
+                static_cast<unsigned>(
+                    static_cast<std::uint8_t>(a_ctx.rax)),
+                formId,
+                a_form,
+                cacheHas,
+                reinterpret_cast<std::uintptr_t>(cachePtr),
+                g_cacheAuthoritative.load(
+                    std::memory_order_acquire));
+
+            if (exactTarget) {
+                spdlog::default_logger()->flush();
+            }
+        }
+
+        inline void V6Z_InsertPost1DDC15(
+            SafetyHookContext& a_ctx)
+        {
+            V6Z_LogNativeInsertPost(
+                a_ctx,
+                static_cast<std::uintptr_t>(a_ctx.rsi),
+                0x1DDC15,
+                g_v6zInsertPost1DDC15Logs);
+        }
+
+        inline void V6Z_InsertPost1DDC66(
+            SafetyHookContext& a_ctx)
+        {
+            V6Z_LogNativeInsertPost(
+                a_ctx,
+                static_cast<std::uintptr_t>(a_ctx.rsi),
+                0x1DDC66,
+                g_v6zInsertPost1DDC66Logs);
+        }
+
+        inline void V6Z_InsertPost1E1613(
+            SafetyHookContext& a_ctx)
+        {
+            V6Z_LogNativeInsertPost(
+                a_ctx,
+                static_cast<std::uintptr_t>(a_ctx.r14),
+                0x1E1613,
+                g_v6zInsertPost1E1613Logs);
+        }
+
         inline SafetyHookInline g_hk_SetAtA{};
         inline SafetyHookInline g_hk_SetAtB{};
 
@@ -3304,6 +3410,71 @@ namespace Patches::FormCaching
                 REL::Relocation target{ REL::ID(id), offset };
                 orig_FormScatterTable_SetAt = target.write_call<5>(FormScatterTable_SetAt);
             }
+#endif
+
+#ifdef SKYRIM_AE
+            // V6Y proved that the old disabled AE callsite offsets resolve to
+            // these three exact canonical form-map inserts.  V6Z does NOT hook
+            // the calls themselves; it observes only the first instruction
+            // after each native +0x1E1CF0 return.
+            const auto v6zBase = REL::Module::get().base();
+
+            std::uint64_t v6z1DDC15Q0 = 0;
+            std::uint64_t v6z1DDC66Q0 = 0;
+            std::uint64_t v6z1E1613Q0 = 0;
+
+            const bool v6z1DDC15Exact =
+                V6B_TryRead(
+                    v6zBase + 0x1DDC15,
+                    v6z1DDC15Q0) &&
+                v6z1DDC15Q0 == 0xAEB772E8CD8B4890ULL;
+
+            const bool v6z1DDC66Exact =
+                V6B_TryRead(
+                    v6zBase + 0x1DDC66,
+                    v6z1DDC66Q0) &&
+                v6z1DDC66Q0 == 0xAEB721E8CD8B4890ULL;
+
+            const bool v6z1E1613Exact =
+                V6B_TryRead(
+                    v6zBase + 0x1E1613,
+                    v6z1E1613Q0) &&
+                v6z1E1613Q0 == 0xAE7D74E8CC8B4990ULL;
+
+            if (v6z1DDC15Exact) {
+                g_hk_V6ZInsertPost1DDC15 =
+                    safetyhook::create_mid(
+                        reinterpret_cast<void*>(
+                            v6zBase + 0x1DDC15),
+                        V6Z_InsertPost1DDC15);
+            }
+
+            if (v6z1DDC66Exact) {
+                g_hk_V6ZInsertPost1DDC66 =
+                    safetyhook::create_mid(
+                        reinterpret_cast<void*>(
+                            v6zBase + 0x1DDC66),
+                        V6Z_InsertPost1DDC66);
+            }
+
+            if (v6z1E1613Exact) {
+                g_hk_V6ZInsertPost1E1613 =
+                    safetyhook::create_mid(
+                        reinterpret_cast<void*>(
+                            v6zBase + 0x1E1613),
+                        V6Z_InsertPost1E1613);
+            }
+
+            logger::info(
+                "V6Z_NATIVE_INSERT_POSTCALL_TRACE installed: "
+                "post1DDC15Exact={} post1DDC66Exact={} post1E1613Exact={} "
+                "observationalOnly=true hooks={}/{}/{}",
+                v6z1DDC15Exact,
+                v6z1DDC66Exact,
+                v6z1E1613Exact,
+                static_cast<bool>(g_hk_V6ZInsertPost1DDC15),
+                static_cast<bool>(g_hk_V6ZInsertPost1DDC66),
+                static_cast<bool>(g_hk_V6ZInsertPost1E1613));
 #endif
 
             const REL::Relocation ClearData{ RELOCATION_ID(13646, 13754) };
