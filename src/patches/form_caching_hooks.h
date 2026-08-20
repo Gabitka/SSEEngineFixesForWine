@@ -172,6 +172,46 @@ namespace Patches::FormCaching
         inline std::atomic<std::uint64_t>
             g_v6lTargetCharacterCallsiteCallsAfterWrite{ 0 };
 
+        // V6M_POSTCALL_DECONFLICT
+        //
+        // Neither call instruction is hooked:
+        //   +0x2B35A2 call [rax+0x98]
+        //   +0x692580 call +0x2D8730
+        //
+        // Observers are installed only on the first instructions
+        // AFTER those calls return:
+        //   +0x2B35A8 caller post-Character
+        //   +0x692585 Character post-base
+        //
+        // RBX preserves the target object at both locations.
+        inline SafetyHookMid g_hk_V6MCallerPostCharacter{};
+        inline SafetyHookMid g_hk_V6MCharacterPostBase{};
+
+        inline std::atomic<std::uint64_t>
+            g_v6mCallerPostCharacterCalls{ 0 };
+
+        inline std::atomic<std::uint64_t>
+            g_v6mCallerPostCharacterTargetCalls{ 0 };
+
+        inline std::atomic<std::uint64_t>
+            g_v6mCharacterPostBaseCalls{ 0 };
+
+        inline std::atomic<std::uint64_t>
+            g_v6mCharacterPostBaseTargetCalls{ 0 };
+
+        inline std::uint64_t
+            g_v6mBaseHookQ0AtInstall{ 0 };
+
+        inline std::uint64_t
+            g_v6mBaseHookQ1AtInstall{ 0 };
+
+        inline bool
+            g_v6mBaseHookQ0OkAtInstall{ false };
+
+        inline bool
+            g_v6mBaseHookQ1OkAtInstall{ false };
+
+
         inline SafetyHookInline g_hk_V6JCharacterInitItem{};
         inline std::atomic<std::uint64_t> g_v6jCharacterInitItemCalls{ 0 };
         inline std::atomic<std::uint64_t> g_v6jCharacterCallsAtWrite{ 0 };
@@ -1403,6 +1443,230 @@ namespace Patches::FormCaching
             }
         }
 
+        inline void V6M_CallerPostCharacter(
+            SafetyHookContext& a_ctx)
+        {
+            const auto globalNo =
+                g_v6mCallerPostCharacterCalls.fetch_add(
+                    1, std::memory_order_relaxed) + 1;
+
+            const auto ownerObject =
+                static_cast<std::uintptr_t>(a_ctx.rbx);
+
+            const auto armedOwner70 =
+                g_v6gTargetOwner70.load(
+                    std::memory_order_acquire);
+
+            const auto targetObject =
+                armedOwner70 >= 0x70
+                    ? armedOwner70 - 0x70
+                    : 0;
+
+            if (targetObject == 0 ||
+                ownerObject != targetObject) {
+                return;
+            }
+
+            const auto targetNo =
+                g_v6mCallerPostCharacterTargetCalls.fetch_add(
+                    1, std::memory_order_relaxed) + 1;
+
+            const auto base =
+                REL::Module::get().base();
+
+            std::uintptr_t vtable = 0;
+            std::uintptr_t slot13 = 0;
+
+            const bool vtableOk =
+                V6B_TryRead(
+                    ownerObject,
+                    vtable);
+
+            const bool slot13Ok =
+                vtableOk &&
+                V6B_TryRead(
+                    vtable + 0x98,
+                    slot13);
+
+            std::uint64_t q0 = 0;
+            std::uint64_t q1 = 0;
+            std::uint64_t q2 = 0;
+            std::uint64_t q3 = 0;
+
+            const bool q0Ok =
+                V6B_TryRead(
+                    base + 0x692560,
+                    q0);
+
+            const bool q1Ok =
+                V6B_TryRead(
+                    base + 0x692568,
+                    q1);
+
+            const bool q2Ok =
+                V6B_TryRead(
+                    base + 0x692570,
+                    q2);
+
+            const bool q3Ok =
+                V6B_TryRead(
+                    base + 0x692578,
+                    q3);
+
+            std::uint32_t baseCallLo = 0;
+            std::uint8_t baseCallHi = 0;
+
+            const bool baseCallLoOk =
+                V6B_TryRead(
+                    base + 0x692580,
+                    baseCallLo);
+
+            const bool baseCallHiOk =
+                V6B_TryRead(
+                    base + 0x692584,
+                    baseCallHi);
+
+            const bool baseCallBytesOk =
+                baseCallLoOk &&
+                baseCallHiOk &&
+                baseCallLo == 0xC461ABE8u &&
+                baseCallHi == 0xFFu;
+
+            const auto baseTargetCalls =
+                g_v6hTargetInitItemCallsAfterWrite.load(
+                    std::memory_order_relaxed);
+
+            const auto dispatcherTargetCalls =
+                g_v6gTargetCallsAfterWrite.load(
+                    std::memory_order_relaxed);
+
+            logger::info(
+                "V6M_CALLER_POST_CHARACTER target#{} global#{} "
+                "return=+0x2B35A8 "
+                "object=0x{:X} owner70=0x{:X} "
+                "rbx=0x{:X} "
+                "vtableOk={} vtable=0x{:X} "
+                "slot13Ok={} slot13=0x{:X} "
+                "expectedSlot13=0x{:X} "
+                "characterBytesOk={}/{}/{}/{} "
+                "q0=0x{:016X} q1=0x{:016X} "
+                "q2=0x{:016X} q3=0x{:016X} "
+                "baseCallBytesOk={} "
+                "baseCallLo=0x{:08X} baseCallHi=0x{:02X} "
+                "baseTargetCalls={} dispatcherTargetCalls={}",
+                targetNo,
+                globalNo,
+                ownerObject,
+                armedOwner70,
+                static_cast<std::uintptr_t>(a_ctx.rbx),
+                vtableOk,
+                vtable,
+                slot13Ok,
+                slot13,
+                base + 0x692560,
+                q0Ok,
+                q1Ok,
+                q2Ok,
+                q3Ok,
+                q0,
+                q1,
+                q2,
+                q3,
+                baseCallBytesOk,
+                baseCallLo,
+                baseCallHi,
+                baseTargetCalls,
+                dispatcherTargetCalls);
+
+            spdlog::default_logger()->flush();
+        }
+
+        inline void V6M_CharacterPostBase(
+            SafetyHookContext& a_ctx)
+        {
+            const auto globalNo =
+                g_v6mCharacterPostBaseCalls.fetch_add(
+                    1, std::memory_order_relaxed) + 1;
+
+            const auto ownerObject =
+                static_cast<std::uintptr_t>(a_ctx.rbx);
+
+            const auto armedOwner70 =
+                g_v6gTargetOwner70.load(
+                    std::memory_order_acquire);
+
+            const auto targetObject =
+                armedOwner70 >= 0x70
+                    ? armedOwner70 - 0x70
+                    : 0;
+
+            if (targetObject == 0 ||
+                ownerObject != targetObject) {
+                return;
+            }
+
+            const auto targetNo =
+                g_v6mCharacterPostBaseTargetCalls.fetch_add(
+                    1, std::memory_order_relaxed) + 1;
+
+            const auto base =
+                REL::Module::get().base();
+
+            std::uint64_t baseHookQ0 = 0;
+            std::uint64_t baseHookQ1 = 0;
+
+            const bool q0Ok =
+                V6B_TryRead(
+                    base + 0x2D8730,
+                    baseHookQ0);
+
+            const bool q1Ok =
+                V6B_TryRead(
+                    base + 0x2D8738,
+                    baseHookQ1);
+
+            const bool v6hEntryStable =
+                g_v6mBaseHookQ0OkAtInstall &&
+                g_v6mBaseHookQ1OkAtInstall &&
+                q0Ok &&
+                q1Ok &&
+                baseHookQ0 ==
+                    g_v6mBaseHookQ0AtInstall &&
+                baseHookQ1 ==
+                    g_v6mBaseHookQ1AtInstall;
+
+            const auto baseTargetCalls =
+                g_v6hTargetInitItemCallsAfterWrite.load(
+                    std::memory_order_relaxed);
+
+            const auto dispatcherTargetCalls =
+                g_v6gTargetCallsAfterWrite.load(
+                    std::memory_order_relaxed);
+
+            logger::info(
+                "V6M_CHARACTER_POST_BASE target#{} global#{} "
+                "return=+0x692585 "
+                "object=0x{:X} owner70=0x{:X} "
+                "rbx=0x{:X} "
+                "v6hEntryStable={} "
+                "baseHookQ0=0x{:016X} "
+                "baseHookQ1=0x{:016X} "
+                "baseTargetCalls={} "
+                "dispatcherTargetCalls={}",
+                targetNo,
+                globalNo,
+                ownerObject,
+                armedOwner70,
+                static_cast<std::uintptr_t>(a_ctx.rbx),
+                v6hEntryStable,
+                baseHookQ0,
+                baseHookQ1,
+                baseTargetCalls,
+                dispatcherTargetCalls);
+
+            spdlog::default_logger()->flush();
+        }
+
         inline void V6L_CharacterCallsite(
             SafetyHookContext& a_ctx)
         {
@@ -2395,25 +2659,48 @@ namespace Patches::FormCaching
                 const auto base =
                     REL::Module::get().base();
 
-                constexpr std::uintptr_t
-                    kV6LCharacterCallsiteRva =
-                        0x2B35A2;
+                g_v6mBaseHookQ0OkAtInstall =
+                    V6B_TryRead(
+                        base + 0x2D8730,
+                        g_v6mBaseHookQ0AtInstall);
 
-                g_hk_V6LCharacterCallsite =
+                g_v6mBaseHookQ1OkAtInstall =
+                    V6B_TryRead(
+                        base + 0x2D8738,
+                        g_v6mBaseHookQ1AtInstall);
+
+                g_hk_V6MCallerPostCharacter =
                     safetyhook::create_mid(
                         reinterpret_cast<void*>(
-                            base + kV6LCharacterCallsiteRva),
-                        V6L_CharacterCallsite);
+                            base + 0x2B35A8),
+                        V6M_CallerPostCharacter);
+
+                g_hk_V6MCharacterPostBase =
+                    safetyhook::create_mid(
+                        reinterpret_cast<void*>(
+                            base + 0x692585),
+                        V6M_CharacterPostBase);
 
                 logger::info(
-                    "V6L_CHARACTER_CALLSITE installed: "
-                    "callsite=+0x2B35A2 "
-                    "instruction=call_[vtable+0x98] "
-                    "slot=0x13 "
-                    "V6JEntryInlineHook=false "
-                    "observationalOnly=true (hook={})",
+                    "V6M_POSTCALL_DECONFLICT installed: "
+                    "callerPostCharacter=+0x2B35A8 "
+                    "characterPostBase=+0x692585 "
+                    "virtualCallHook=false "
+                    "characterEntryHook=false "
+                    "baseCallHook=false "
+                    "V6HEntryQ0Ok={} "
+                    "V6HEntryQ0=0x{:016X} "
+                    "V6HEntryQ1Ok={} "
+                    "V6HEntryQ1=0x{:016X} "
+                    "(callerPostHook={} characterPostBaseHook={})",
+                    g_v6mBaseHookQ0OkAtInstall,
+                    g_v6mBaseHookQ0AtInstall,
+                    g_v6mBaseHookQ1OkAtInstall,
+                    g_v6mBaseHookQ1AtInstall,
                     static_cast<bool>(
-                        g_hk_V6LCharacterCallsite));
+                        g_hk_V6MCallerPostCharacter),
+                    static_cast<bool>(
+                        g_hk_V6MCharacterPostBase));
             }
 
 #endif
