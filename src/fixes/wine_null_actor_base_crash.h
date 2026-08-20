@@ -96,12 +96,13 @@ namespace Fixes::WineNullActorBaseCrash
             detail::_original37791 = target.write_call<6>(detail::Hook37791);
         }
 
-        // Safety: skip 19507 within 37791
-        // CALL at 37791+0x20 (return at 37791+0x25)
-        {
-            REL::Relocation target{ REL::ID(37791), 0x20 };
-            detail::_original19507 = target.write_call<5>(detail::Hook19507);
-        }
+        // V6O_WRONG_AE_HOOK19507_DISABLED
+        // AE 1.6.1170: REL::ID(37791)+0x20 aliases
+        // Character::InitItem+0x20 (SkyrimSE.exe+0x692580),
+        // so installing Hook19507 here corrupts the base InitItem call.
+        logger::warn(
+            "V6O_WRONG_AE_HOOK19507_DISABLED: skipping Hook19507 install; "
+            "REL::ID(37791)+0x20 aliases Character::InitItem+0x20 on AE 1.6.1170");
 
         // Safety: guard 14371 within 19507
         // CALL at 19507+0x59B (return at 19507+0x5A0)
