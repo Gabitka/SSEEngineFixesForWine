@@ -215,6 +215,37 @@ namespace Patches::FormCaching
         inline std::atomic<std::uint64_t>
             g_v6pField90NullRiskCalls{ 0 };
 
+        // V6T_POST_LOOKUP_OWNER_FORMID
+        //
+        // Observational-only mid hook at AE 1.6.1170 +0x781FFF.
+        //
+        // Native sequence:
+        //   +0x781FF8 mov ecx,edi
+        //   +0x781FFA call +0x1E01A0
+        //   +0x781FFF test rax,rax
+        //   +0x782002 je +0x78200C
+        //   +0x782004 cmp byte ptr [rax+0x1A],0x3E
+        //   +0x782008 cmove rsi,rax
+        //   +0x78200C mov [r14+0x1B8],rsi
+        //
+        // At +0x781FFF:
+        //   R14 = MovementControllerNPC*
+        //   EDI = owner TESForm::formID
+        //   RAX = exact native +0x1E01A0 lookup result
+        //
+        // No register writes, no memory writes, no extra LookupByID,
+        // no result substitution, no recovery.
+        inline SafetyHookMid g_hk_V6TPostOwnerFormLookup{};
+
+        inline std::atomic<std::uint64_t>
+            g_v6tPostLookupCalls{ 0 };
+
+        inline std::atomic<std::uint64_t>
+            g_v6tRejectedLookupCalls{ 0 };
+
+        inline std::atomic<std::uint64_t>
+            g_v6tUnreadableLookupCalls{ 0 };
+
 
         inline std::atomic<std::uint64_t>
             g_v6mCallerPostCharacterCalls{ 0 };
@@ -1835,6 +1866,138 @@ namespace Patches::FormCaching
             spdlog::default_logger()->flush();
         }
 
+        inline void V6T_PostOwnerFormLookup(
+            SafetyHookContext& a_ctx)
+        {
+            const auto globalNo =
+                g_v6tPostLookupCalls.fetch_add(
+                    1, std::memory_order_relaxed) + 1;
+
+            // Exact state at +0x781FFF, immediately after the
+            // native +0x1E01A0 call and before test rax,rax.
+            //
+            // Observational only: never modify a_ctx.
+            const auto controller =
+                static_cast<std::uintptr_t>(a_ctx.r14);
+
+            const auto ownerFormId =
+                static_cast<std::uint32_t>(a_ctx.rdi);
+
+            const auto lookupResult =
+                static_cast<std::uintptr_t>(a_ctx.rax);
+
+            std::uint32_t lookupFormId = 0;
+            std::uint8_t lookupFormType = 0;
+
+            const bool lookupFormIdOk =
+                lookupResult != 0 &&
+                V6B_TryRead(
+                    lookupResult + 0x14,
+                    lookupFormId);
+
+            const bool lookupFormTypeOk =
+                lookupResult != 0 &&
+                V6B_TryRead(
+                    lookupResult + 0x1A,
+                    lookupFormType);
+
+            std::uintptr_t unk1B8 = 0;
+
+            const bool unk1B8Ok =
+                controller != 0 &&
+                V6B_TryRead(
+                    controller + 0x1B8,
+                    unk1B8);
+
+            const bool lookupNull =
+                lookupResult == 0;
+
+            const bool actorCharacterType =
+                lookupFormTypeOk &&
+                lookupFormType == 0x3E;
+
+            const bool wouldAccept =
+                !lookupNull &&
+                actorCharacterType;
+
+            const bool lookupFormIdMatchesOwner =
+                lookupFormIdOk &&
+                lookupFormId == ownerFormId;
+
+            // Native constructor rejects either NULL or a
+            // non-ACHR form.  A non-NULL unreadable result is
+            // logged separately rather than being misclassified.
+            const bool rejectedLookup =
+                lookupNull ||
+                (lookupFormTypeOk &&
+                 lookupFormType != 0x3E);
+
+            const bool unreadableLookup =
+                !lookupNull &&
+                !lookupFormTypeOk;
+
+            const auto rejectedNo =
+                rejectedLookup
+                    ? g_v6tRejectedLookupCalls.fetch_add(
+                          1,
+                          std::memory_order_relaxed) + 1
+                    : 0;
+
+            const auto unreadableNo =
+                unreadableLookup
+                    ? g_v6tUnreadableLookupCalls.fetch_add(
+                          1,
+                          std::memory_order_relaxed) + 1
+                    : 0;
+
+            // Keep ordinary observations bounded, but always
+            // log any native rejection or unreadable result.
+            //
+            // 8192 constructor observations is intentionally
+            // generous so later V6P component-pointer correlation
+            // is very unlikely to be lost.
+            const bool shouldLog =
+                globalNo <= 8192 ||
+                rejectedLookup ||
+                unreadableLookup;
+
+            if (!shouldLog) {
+                return;
+            }
+
+            logger::info(
+                "V6T_POST_LOOKUP_OWNER_FORMID "
+                "global#{} rejected#{} unreadable#{} "
+                "controller=0x{:X} "
+                "ownerFormId=0x{:08X} "
+                "lookup=0x{:X} lookupNull={} "
+                "lookupFormIdOk={} lookupFormId=0x{:08X} "
+                "lookupFormIdMatchesOwner={} "
+                "lookupFormTypeOk={} lookupFormType=0x{:02X} "
+                "actorCharacterType={} wouldAccept={} "
+                "unk1B8Ok={} unk1B8=0x{:X}",
+                globalNo,
+                rejectedNo,
+                unreadableNo,
+                controller,
+                ownerFormId,
+                lookupResult,
+                lookupNull,
+                lookupFormIdOk,
+                lookupFormId,
+                lookupFormIdMatchesOwner,
+                lookupFormTypeOk,
+                static_cast<unsigned>(lookupFormType),
+                actorCharacterType,
+                wouldAccept,
+                unk1B8Ok,
+                unk1B8);
+
+            if (rejectedLookup || unreadableLookup) {
+                spdlog::default_logger()->flush();
+            }
+        }
+
         inline void V6M_CallerPostCharacter(
             SafetyHookContext& a_ctx)
         {
@@ -3177,6 +3340,90 @@ namespace Patches::FormCaching
                     v6pSiteExact,
                     static_cast<bool>(
                         g_hk_V6PPreVfunc10));
+
+                // V6T exact native post-lookup sequence:
+                //
+                // +0x781FF8  8B CF
+                // +0x781FFA  E8 A1 E1 A5 FF
+                // +0x781FFF  48 85 C0
+                // +0x782002  74 08
+                // +0x782004  80 78 1A 3E
+                // +0x782008  48 0F 44 F0
+                //
+                // The CALL at +0x781FFA is deliberately NOT hooked.
+                // Guard exact native bytes before installing the
+                // observational mid hook at +0x781FFF.
+                std::uint64_t v6tSiteQ0 = 0;
+                std::uint64_t v6tSiteQ1 = 0;
+                std::uint64_t v6tSiteQ2 = 0;
+
+                const bool v6tQ0Ok =
+                    V6B_TryRead(
+                        base + 0x781FF8,
+                        v6tSiteQ0);
+
+                const bool v6tQ1Ok =
+                    V6B_TryRead(
+                        base + 0x781FFF,
+                        v6tSiteQ1);
+
+                const bool v6tQ2Ok =
+                    V6B_TryRead(
+                        base + 0x782004,
+                        v6tSiteQ2);
+
+                constexpr std::uint64_t
+                    kV6TExpectedQ0 =
+                        0x48FFA5E1A1E8CF8BULL;
+
+                constexpr std::uint64_t
+                    kV6TExpectedQ1 =
+                        0x1A78800874C08548ULL;
+
+                constexpr std::uint64_t
+                    kV6TExpectedQ2 =
+                        0xF0440F483E1A7880ULL;
+
+                const bool v6tSiteExact =
+                    v6tQ0Ok &&
+                    v6tQ1Ok &&
+                    v6tQ2Ok &&
+                    v6tSiteQ0 == kV6TExpectedQ0 &&
+                    v6tSiteQ1 == kV6TExpectedQ1 &&
+                    v6tSiteQ2 == kV6TExpectedQ2;
+
+                if (!v6tSiteExact) {
+                    logger::error(
+                        "V6T_POST_LOOKUP_OWNER_FORMID NOT installed: "
+                        "site byte mismatch "
+                        "q0Ok={} q0=0x{:016X} "
+                        "q1Ok={} q1=0x{:016X} "
+                        "q2Ok={} q2=0x{:016X}",
+                        v6tQ0Ok,
+                        v6tSiteQ0,
+                        v6tQ1Ok,
+                        v6tSiteQ1,
+                        v6tQ2Ok,
+                        v6tSiteQ2);
+                } else {
+                    g_hk_V6TPostOwnerFormLookup =
+                        safetyhook::create_mid(
+                            reinterpret_cast<void*>(
+                                base + 0x781FFF),
+                            V6T_PostOwnerFormLookup);
+                }
+
+                logger::info(
+                    "V6T_POST_LOOKUP_OWNER_FORMID installed: "
+                    "site=+0x781FFF "
+                    "nativeLookupCall=+0x781FFA "
+                    "nativeLookupTarget=+0x1E01A0 "
+                    "ActorCharacterType=0x3E "
+                    "siteExact={} observationalOnly=true "
+                    "(hook={})",
+                    v6tSiteExact,
+                    static_cast<bool>(
+                        g_hk_V6TPostOwnerFormLookup));
 
                 logger::info(
                     "V6M_POSTCALL_DECONFLICT installed: "
