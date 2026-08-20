@@ -113,6 +113,22 @@ namespace Patches::FormCaching
 
         inline thread_local V6EThreadState g_v6eThreadState{};
 
+        // V6F_SELECTOR50_WRITER_PROBE
+        // Observational-only origin probe for the exact bad selector-0x50 pair
+        // proven by V6E:
+        //   key   = 0
+        //   value = 0x0000000002011D07
+        //
+        // +162030 exact statically proven ABI:
+        //   RCX = owner/context for selector 0x50
+        //   RDX = direct qword value
+        //   R8  = qword key
+        //
+        // No extra engine calls are made. All non-target writes pass straight
+        // through without logging.
+        inline SafetyHookInline g_hk_V6FSelector50Writer{};
+        inline std::atomic<std::uint32_t> g_v6fBadWrites{ 0 };
+
         template <class T>
         inline bool V6B_TryRead(std::uintptr_t a_address, T& a_out)
         {
@@ -930,6 +946,80 @@ namespace Patches::FormCaching
 
             return result;
         }
+
+        inline std::uintptr_t __fastcall V6F_Selector50Writer(
+            void* a_owner,
+            std::uintptr_t a_value,
+            std::uintptr_t a_key)
+        {
+            constexpr std::uintptr_t kTargetKey = 0;
+            constexpr std::uintptr_t kTargetValue = 0x02011D07;
+
+            if (a_key != kTargetKey || a_value != kTargetValue) {
+                return g_hk_V6FSelector50Writer.call<std::uintptr_t>(
+                    a_owner, a_value, a_key);
+            }
+
+            const auto returnAddress =
+                reinterpret_cast<std::uintptr_t>(_ReturnAddress());
+            const auto base = REL::Module::get().base();
+            const auto callerOffset =
+                returnAddress >= base ? returnAddress - base : 0;
+
+            const char* source =
+                returnAddress == base + 0x15730D
+                    ? "XLKR_4BYTE_FILE_READ"
+                    : returnAddress == base + 0x15736A
+                        ? "XLKR_8BYTE_FILE_READ"
+                        : returnAddress == base + 0x1534F9
+                            ? "PAIR_COPY_PROPAGATION"
+                            : returnAddress == base + 0x36E8DA
+                                ? "THUNK_36E8D5"
+                                : returnAddress == base + 0x3CB3ED
+                                    ? "THUNK_3CB3E8"
+                                    : returnAddress == base + 0x3CFD3A
+                                        ? "DIRECT_3CFD35"
+                                        : "OTHER";
+
+            const auto seenNo =
+                g_v6fBadWrites.fetch_add(
+                    1, std::memory_order_relaxed) + 1;
+
+            logger::info(
+                "V6F_SELECTOR50_WRITER_PROBE pre#{} "
+                "caller=0x{:X} callerOffset=+0x{:X} source={} "
+                "owner=0x{:X} key=0x{:X} value=0x{:X}",
+                seenNo,
+                returnAddress,
+                callerOffset,
+                source,
+                reinterpret_cast<std::uintptr_t>(a_owner),
+                a_key,
+                a_value);
+
+            spdlog::default_logger()->flush();
+
+            const auto result =
+                g_hk_V6FSelector50Writer.call<std::uintptr_t>(
+                    a_owner, a_value, a_key);
+
+            logger::info(
+                "V6F_SELECTOR50_WRITER_PROBE post#{} "
+                "caller=0x{:X} callerOffset=+0x{:X} source={} "
+                "owner=0x{:X} key=0x{:X} value=0x{:X} return=0x{:X}",
+                seenNo,
+                returnAddress,
+                callerOffset,
+                source,
+                reinterpret_cast<std::uintptr_t>(a_owner),
+                a_key,
+                a_value,
+                result);
+
+            spdlog::default_logger()->flush();
+
+            return result;
+        }
 #endif
 
         // v1.22.84: Captured form map inner pointer for cache-update-on-SetAt.
@@ -1633,6 +1723,22 @@ namespace Patches::FormCaching
                     "(producerHook={} selectorHook={})",
                     static_cast<bool>(g_hk_V6EProducerLookup),
                     static_cast<bool>(g_hk_V6ESelectorAccessor));
+            }
+
+            {
+                const auto base = REL::Module::get().base();
+
+                g_hk_V6FSelector50Writer = safetyhook::create_inline(
+                    reinterpret_cast<void*>(base + 0x162030),
+                    V6F_Selector50Writer);
+
+                logger::info(
+                    "V6F_SELECTOR50_WRITER_PROBE installed: "
+                    "writer=+0x162030 filterKey=0x0 "
+                    "filterValue=0x02011D07 "
+                    "XLKRReturns=+0x15730D/+0x15736A "
+                    "(hook={})",
+                    static_cast<bool>(g_hk_V6FSelector50Writer));
             }
 #endif
         }
