@@ -79,6 +79,8 @@ namespace Patches::FormCaching
         inline SafetyHookInline g_hk_V6BConsumeCandidate{};
         inline std::atomic<std::uint32_t> g_v6bResolveLogs{ 0 };
         inline std::atomic<std::uint32_t> g_v6bConsumeLogs{ 0 };
+        inline SafetyHookInline g_hk_V6CAssignHandleSlot{};
+        inline std::atomic<std::uint32_t> g_v6cInterestingStores{ 0 };
 
         template <class T>
         inline bool V6B_TryRead(std::uintptr_t a_address, T& a_out)
@@ -273,6 +275,139 @@ namespace Patches::FormCaching
             }
 
             return g_hk_V6BConsumeCandidate.call<void*>(a_slot, a_value);
+        }
+
+        // V6C_HANDLE_REG_PROBE
+        // Diagnostic-only observer for the registration side of the exact
+        // handle-table path. No crash recovery and no executable-byte patching.
+        //
+        // +1767C0 ABI on AE 1.6.1170:
+        //   RCX = pointer to qword slot
+        //   RDX = new stored pointer
+        //   RAX = RCX on return
+        //
+        // At the +179050 registration callsite (+17915D):
+        //   RCX = &table[index].entry+8
+        //   RDX = object+0x20
+        //   return address = imageBase+0x179162
+        inline void* __fastcall V6C_AssignHandleSlot(
+            void** a_slot,
+            void* a_newStoredPtr)
+        {
+            const auto returnAddress =
+                reinterpret_cast<std::uintptr_t>(_ReturnAddress());
+            const auto base = REL::Module::get().base();
+
+            const auto slotAddress =
+                reinterpret_cast<std::uintptr_t>(a_slot);
+            const auto newStored =
+                reinterpret_cast<std::uintptr_t>(a_newStoredPtr);
+
+            constexpr std::uintptr_t kEntryCount = 0x100000;
+            constexpr std::uintptr_t kEntryStride = 0x10;
+            constexpr std::uint32_t kTargetIndex = 0x5E55B;
+
+            const auto tableBase = base + 0x20FC600;
+            const auto firstStoredSlot = tableBase + 0x8;
+            const auto tableBytes = kEntryCount * kEntryStride;
+
+            bool tableSlot = false;
+            std::uint32_t index = 0xFFFFFFFF;
+
+            if (slotAddress >= firstStoredSlot) {
+                const auto rel = slotAddress - firstStoredSlot;
+                if (rel < tableBytes && (rel % kEntryStride) == 0) {
+                    tableSlot = true;
+                    index = static_cast<std::uint32_t>(rel / kEntryStride);
+                }
+            }
+
+            const std::uintptr_t object =
+                newStored >= 0x20 ? newStored - 0x20 : 0;
+
+            const bool exactCaller =
+                returnAddress == base + 0x179162;
+            const bool targetIndex =
+                tableSlot && index == kTargetIndex;
+            const bool suspiciousObject =
+                object != 0 && V6B_IsSuspiciousCandidate(object);
+
+            bool interesting =
+                exactCaller && tableSlot &&
+                (targetIndex || suspiciousObject);
+
+            const auto seenNo =
+                interesting
+                    ? g_v6cInterestingStores.fetch_add(
+                          1, std::memory_order_relaxed)
+                    : 0;
+
+            // Exact target-index records are never capped. Non-target suspicious
+            // registrations are capped to avoid flooding the diagnostic log.
+            if (interesting && !targetIndex && seenNo >= 32) {
+                interesting = false;
+            }
+
+            std::uintptr_t oldStored = 0;
+            bool oldStoredOk = false;
+
+            if (interesting) {
+                oldStoredOk = V6B_TryRead(slotAddress, oldStored);
+
+                logger::info(
+                    "V6C_HANDLE_REG_PROBE pre#{} caller=0x{:X} "
+                    "targetIndex={} suspiciousObject={} "
+                    "slot=0x{:X} index=0x{:05X} "
+                    "oldOk={} oldStored=0x{:X} "
+                    "newStored=0x{:X} object=0x{:X}",
+                    seenNo + 1,
+                    returnAddress,
+                    targetIndex,
+                    suspiciousObject,
+                    slotAddress,
+                    index,
+                    oldStoredOk,
+                    oldStored,
+                    newStored,
+                    object);
+
+                if (object != 0) {
+                    V6B_LogCandidateFields(
+                        "V6C_HANDLE_REG_PROBE pre-fields",
+                        object);
+                }
+            }
+
+            const auto result =
+                g_hk_V6CAssignHandleSlot.call<void*>(
+                    a_slot, a_newStoredPtr);
+
+            if (interesting) {
+                std::uintptr_t postStored = 0;
+                const bool postStoredOk =
+                    V6B_TryRead(slotAddress, postStored);
+
+                logger::info(
+                    "V6C_HANDLE_REG_PROBE post#{} "
+                    "slot=0x{:X} index=0x{:05X} "
+                    "postOk={} postStored=0x{:X} return=0x{:X}",
+                    seenNo + 1,
+                    slotAddress,
+                    index,
+                    postStoredOk,
+                    postStored,
+                    reinterpret_cast<std::uintptr_t>(result));
+
+                if (object != 0) {
+                    V6B_LogCandidateFields(
+                        "V6C_HANDLE_REG_PROBE post-fields",
+                        object);
+                }
+
+                spdlog::default_logger()->flush();
+            }
+
+            return result;
         }
 #endif
 
@@ -929,6 +1064,20 @@ namespace Patches::FormCaching
                     "(resolverHook={} consumerHook={})",
                     static_cast<bool>(g_hk_V6BResolveHandle),
                     static_cast<bool>(g_hk_V6BConsumeCandidate));
+            }
+
+            {
+                const auto base = REL::Module::get().base();
+
+                g_hk_V6CAssignHandleSlot = safetyhook::create_inline(
+                    reinterpret_cast<void*>(base + 0x1767C0),
+                    V6C_AssignHandleSlot);
+
+                logger::info(
+                    "V6C_HANDLE_REG_PROBE installed: helper=+0x1767C0 "
+                    "callerFilter=+0x179162 targetIndex=0x5E55B "
+                    "(hook={})",
+                    static_cast<bool>(g_hk_V6CAssignHandleSlot));
             }
 #endif
         }
