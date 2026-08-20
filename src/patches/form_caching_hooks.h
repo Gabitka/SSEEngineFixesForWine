@@ -2437,6 +2437,23 @@ namespace Patches::FormCaching
             return true;
         }
 
+        template <class T>
+        inline bool V6U_TryRead(const void* a_address, T& a_out)
+        {
+            if (!a_address) {
+                return false;
+            }
+
+            SIZE_T bytesRead = 0;
+            return ReadProcessMemory(
+                       GetCurrentProcess(),
+                       a_address,
+                       &a_out,
+                       sizeof(T),
+                       &bytesRead) != FALSE &&
+                   bytesRead == sizeof(T);
+        }
+
         inline SafetyHookInline g_hk_SetAtA{};
         inline SafetyHookInline g_hk_SetAtB{};
 
@@ -2448,11 +2465,14 @@ namespace Patches::FormCaching
         {
             g_setAtCallCount.fetch_add(1, std::memory_order_relaxed);
 
-            const std::uint32_t v6uFormId =
-                a_key ? *reinterpret_cast<std::uint32_t*>(a_key) : 0u;
-            auto* const v6uFormPtr =
-                a_value ? *reinterpret_cast<RE::TESForm**>(a_value) : nullptr;
-            const bool v6uRuntime = V6U_IsRuntimeFormId(v6uFormId);
+            std::uint32_t v6uFormId = 0;
+            RE::TESForm* v6uFormPtr = nullptr;
+            const bool v6uKeyReadOk =
+                V6U_TryRead(a_key, v6uFormId);
+            const bool v6uValueReadOk =
+                V6U_TryRead(a_value, v6uFormPtr);
+            const bool v6uRuntime =
+                v6uKeyReadOk && V6U_IsRuntimeFormId(v6uFormId);
             const auto v6uMapInnerBefore =
                 g_formMapInner.load(std::memory_order_acquire);
             RE::TESForm* v6uCacheBeforePtr = nullptr;
@@ -2467,10 +2487,11 @@ namespace Patches::FormCaching
             if (v6uShouldLog) {
                 logger::info(
                     "V6U_RUNTIME_FORM_CACHE_TRACE path=SetAtA phase=PRE "
-                    "runtime#{} formID=0x{:08X} form=0x{:X} aThis=0x{:X} "
-                    "formMapInner=0x{:X} targetMap={} cacheBefore={} "
-                    "cacheBeforePtr=0x{:X}",
+                    "runtime#{} formID=0x{:08X} keyReadOk={} valueReadOk={} "
+                    "form=0x{:X} aThis=0x{:X} formMapInner=0x{:X} "
+                    "targetMap={} cacheBefore={} cacheBeforePtr=0x{:X}",
                     v6uLogNo, v6uFormId,
+                    v6uKeyReadOk, v6uValueReadOk,
                     reinterpret_cast<std::uintptr_t>(v6uFormPtr),
                     reinterpret_cast<std::uintptr_t>(a_this),
                     reinterpret_cast<std::uintptr_t>(v6uMapInnerBefore),
@@ -2513,10 +2534,12 @@ namespace Patches::FormCaching
                     V6U_CacheLookup(v6uFormId, v6uCacheAfterPtr);
                 logger::info(
                     "V6U_RUNTIME_FORM_CACHE_TRACE path=SetAtA phase=POST "
-                    "runtime#{} formID=0x{:08X} form=0x{:X} aThis=0x{:X} "
-                    "formMapInner=0x{:X} targetMap={} cacheBefore={} "
-                    "cacheAfter={} cacheAfterPtr=0x{:X}",
+                    "runtime#{} formID=0x{:08X} keyReadOk={} valueReadOk={} "
+                    "form=0x{:X} aThis=0x{:X} formMapInner=0x{:X} "
+                    "targetMap={} cacheBefore={} cacheAfter={} "
+                    "cacheAfterPtr=0x{:X}",
                     v6uLogNo, v6uFormId,
+                    v6uKeyReadOk, v6uValueReadOk,
                     reinterpret_cast<std::uintptr_t>(v6uFormPtr),
                     reinterpret_cast<std::uintptr_t>(a_this),
                     reinterpret_cast<std::uintptr_t>(expectedInner),
@@ -2536,11 +2559,14 @@ namespace Patches::FormCaching
         {
             g_setAtCallCount.fetch_add(1, std::memory_order_relaxed);
 
-            const std::uint32_t v6uFormId =
-                a_key ? *reinterpret_cast<std::uint32_t*>(a_key) : 0u;
-            auto* const v6uFormPtr =
-                a_value ? *reinterpret_cast<RE::TESForm**>(a_value) : nullptr;
-            const bool v6uRuntime = V6U_IsRuntimeFormId(v6uFormId);
+            std::uint32_t v6uFormId = 0;
+            RE::TESForm* v6uFormPtr = nullptr;
+            const bool v6uKeyReadOk =
+                V6U_TryRead(a_key, v6uFormId);
+            const bool v6uValueReadOk =
+                V6U_TryRead(a_value, v6uFormPtr);
+            const bool v6uRuntime =
+                v6uKeyReadOk && V6U_IsRuntimeFormId(v6uFormId);
             const auto v6uMapInnerBefore =
                 g_formMapInner.load(std::memory_order_acquire);
             RE::TESForm* v6uCacheBeforePtr = nullptr;
@@ -2555,10 +2581,11 @@ namespace Patches::FormCaching
             if (v6uShouldLog) {
                 logger::info(
                     "V6U_RUNTIME_FORM_CACHE_TRACE path=SetAtB phase=PRE "
-                    "runtime#{} formID=0x{:08X} form=0x{:X} aThis=0x{:X} "
-                    "formMapInner=0x{:X} targetMap={} cacheBefore={} "
-                    "cacheBeforePtr=0x{:X}",
+                    "runtime#{} formID=0x{:08X} keyReadOk={} valueReadOk={} "
+                    "form=0x{:X} aThis=0x{:X} formMapInner=0x{:X} "
+                    "targetMap={} cacheBefore={} cacheBeforePtr=0x{:X}",
                     v6uLogNo, v6uFormId,
+                    v6uKeyReadOk, v6uValueReadOk,
                     reinterpret_cast<std::uintptr_t>(v6uFormPtr),
                     reinterpret_cast<std::uintptr_t>(a_this),
                     reinterpret_cast<std::uintptr_t>(v6uMapInnerBefore),
@@ -2598,10 +2625,12 @@ namespace Patches::FormCaching
                     V6U_CacheLookup(v6uFormId, v6uCacheAfterPtr);
                 logger::info(
                     "V6U_RUNTIME_FORM_CACHE_TRACE path=SetAtB phase=POST "
-                    "runtime#{} formID=0x{:08X} form=0x{:X} aThis=0x{:X} "
-                    "formMapInner=0x{:X} targetMap={} cacheBefore={} "
-                    "cacheAfter={} cacheAfterPtr=0x{:X}",
+                    "runtime#{} formID=0x{:08X} keyReadOk={} valueReadOk={} "
+                    "form=0x{:X} aThis=0x{:X} formMapInner=0x{:X} "
+                    "targetMap={} cacheBefore={} cacheAfter={} "
+                    "cacheAfterPtr=0x{:X}",
                     v6uLogNo, v6uFormId,
+                    v6uKeyReadOk, v6uValueReadOk,
                     reinterpret_cast<std::uintptr_t>(v6uFormPtr),
                     reinterpret_cast<std::uintptr_t>(a_this),
                     reinterpret_cast<std::uintptr_t>(expectedInner),
