@@ -23,6 +23,7 @@
 #include "fixes/tree_reflections.h"
 #include "patches/editor_id_cache.h"
 #include "patches/form_caching.h"
+#include "patches/v74_player14_vm_lifecycle_observer.h"
 #include "patches/memory_manager.h"
 #include "patches/patches.h"
 #include "patches/save_added_sound_categories.h"
@@ -144,6 +145,8 @@ void MessageHandler(SKSE::MessagingInterface::Message* a_msg)
     switch (a_msg->type) {
     case SKSE::MessagingInterface::kDataLoaded:
         {
+            V74Player14VMLifecycleObserver::Install();
+
             // v1.22.0: Stop loading monitor and log final pipeline state
             Patches::EditorIdCache::LoadingMonitor::Stop();
             Patches::EditorIdCache::LoadingMonitor::LogFinalState();
