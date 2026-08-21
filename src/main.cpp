@@ -28,6 +28,7 @@
 #include "patches/memory_manager.h"
 #include "patches/patches.h"
 #include "patches/save_added_sound_categories.h"
+#include "patches/suppress_address_library_dialog.h"
 #include "settings.h"
 #include "warnings/warnings.h"
 
@@ -139,6 +140,99 @@ void V73LogPlayer14VMBindingState(const char* a_boundary)
         boundActorInitialized,
         boundActorValid);
     spdlog::default_logger()->flush();
+}
+
+// V79_V2_ENGINEFIXES_OBSERVER_MINIMAL
+// Read-only Player14 boundary snapshot. This intentionally does not query the
+// custom form cache and does not initiate any VM lifecycle mutation.
+void V79LogPlayer14ObserverState(const char* a_boundary)
+{
+    constexpr RE::VMHandle kObservedPlayerHandle =
+        static_cast<RE::VMHandle>(0xFFFF00000014ULL);
+
+    auto* player = RE::PlayerCharacter::GetSingleton();
+    auto* vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
+    auto* handlePolicy = vm ? vm->GetObjectHandlePolicy() : nullptr;
+
+    bool handleIsActor = false;
+    bool handleAvailable = false;
+    RE::TESForm* handleRoundTrip = nullptr;
+
+    RE::BSTSmartPointer<RE::BSScript::Object> actorObject;
+    bool boundActorFound = false;
+    RE::VMHandle boundActorHandle = 0;
+    bool objectConstructed = false;
+    bool objectInitialized = false;
+    bool objectValid = false;
+
+    if (handlePolicy) {
+        handleIsActor = handlePolicy->HandleIsType(
+            RE::PlayerCharacter::FORMTYPE, kObservedPlayerHandle);
+        handleAvailable =
+            handlePolicy->IsHandleObjectAvailable(kObservedPlayerHandle);
+        handleRoundTrip = static_cast<RE::TESForm*>(
+            handlePolicy->GetObjectForHandle(
+                RE::PlayerCharacter::FORMTYPE, kObservedPlayerHandle));
+    }
+
+    if (vm) {
+        boundActorFound =
+            vm->FindBoundObject(kObservedPlayerHandle, "Actor", actorObject);
+        if (boundActorFound && actorObject) {
+            boundActorHandle = actorObject->GetHandle();
+            objectConstructed = actorObject->IsConstructed();
+            objectInitialized = actorObject->IsInitialized();
+            objectValid = actorObject->IsValid();
+        }
+    }
+
+    logger::info(
+        "V79_PLAYER14_OBSERVER_STATE boundary={} singleton=0x{:X} "
+        "singletonFormID=0x{:08X} handle=0x{:X} handleIsActor={} "
+        "handleAvailable={} handleRoundTrip=0x{:X} roundTripEqualsSingleton={} "
+        "boundActorFound={} boundActorObject=0x{:X} boundActorHandle=0x{:X} "
+        "boundHandleMatches={} objectConstructed={} objectInitialized={} objectValid={}",
+        a_boundary ? a_boundary : "(null)",
+        reinterpret_cast<std::uintptr_t>(player),
+        player ? player->GetFormID() : 0,
+        static_cast<std::uint64_t>(kObservedPlayerHandle),
+        handleIsActor,
+        handleAvailable,
+        reinterpret_cast<std::uintptr_t>(handleRoundTrip),
+        player != nullptr && handleRoundTrip == static_cast<RE::TESForm*>(player),
+        boundActorFound,
+        reinterpret_cast<std::uintptr_t>(actorObject.get()),
+        static_cast<std::uint64_t>(boundActorHandle),
+        boundActorFound && boundActorHandle == kObservedPlayerHandle,
+        objectConstructed,
+        objectInitialized,
+        objectValid);
+    spdlog::default_logger()->flush();
+}
+
+void V79ObserverOnlyMessageHandler(SKSE::MessagingInterface::Message* a_msg)
+{
+    switch (a_msg->type) {
+    case SKSE::MessagingInterface::kDataLoaded:
+        V74Player14VMLifecycleObserver::Install();
+        V79LogPlayer14ObserverState("kDataLoaded");
+        break;
+
+    case SKSE::MessagingInterface::kNewGame:
+        V79LogPlayer14ObserverState("kNewGame-enter");
+        V79LogPlayer14ObserverState("kNewGame-exit");
+        if (auto* taskInterface = SKSE::GetTaskInterface()) {
+            taskInterface->AddTask([]() {
+                V79LogPlayer14ObserverState("kNewGame-task");
+            });
+            logger::info("V79_V2_ENGINEFIXES_OBSERVER_MINIMAL queued read-only post-kNewGame task snapshot");
+            spdlog::default_logger()->flush();
+        }
+        break;
+
+    default:
+        break;
+    }
 }
 
 void MessageHandler(SKSE::MessagingInterface::Message* a_msg)
@@ -476,8 +570,8 @@ extern "C" __declspec(dllexport) bool SKSEAPI SKSEPlugin_Load(const SKSE::LoadIn
         return false;
     }
 
-    auto& trampoline = SKSE::GetTrampoline();
-    trampoline.create(1 << 13);  // 8KB — needed for 30+ code caves + other patches
+    // V79 observer-minimal deliberately does not create the EngineFixes hook trampoline.
+    // The retained V77 vtable observer and V75/V74 instance-vptr observer do not need it.
 
     Settings::Load();
 
@@ -487,32 +581,29 @@ extern "C" __declspec(dllexport) bool SKSEAPI SKSEPlugin_Load(const SKSE::LoadIn
         logger::trace("enabled verbose logging"sv);
     }
 
-    // Install Wine-compatible memory allocator FIRST — all subsequent allocations
-    // (including from other patches and ESM loading) use our mimalloc-based allocator.
-    // The original Engine Fixes uses Intel TBB which crashes under Wine; we replace
-    // with mimalloc which uses per-thread caches and avoids global lock contention.
-    Patches::WineMemoryManager::Install();
-
-    // Install all patches and fixes during SKSE load (not preload).
-    // This is the key difference from Engine Fixes — Wine/CrossOver/Proton
-    // crash when hooks are installed during the d3dx9_42.dll preload phase.
-    Patches::Install();
-    Fixes::Install();
+    // V79_V2_ENGINEFIXES_OBSERVER_MINIMAL
+    // Deliberately skip ordinary EngineFixes runtime behavior while retaining only
+    // the orthogonal Wine/CrossOver Address Library dialog suppressor. Without this
+    // one hook, an invisible modal SKSE warning can itself mimic a loading stall.
+    //   - no WineMemoryManager replacement
+    //   - no Patches::Install()
+    //   - no Fixes::Install()
+    //   - retain only SuppressAddressLibraryDialog::Install()
+    Patches::SuppressAddressLibraryDialog::Install();
+    logger::warn(
+        "V79_V2_ENGINEFIXES_OBSERVER_MINIMAL active=true "
+        "addressLibraryDialogSuppressor=true wineMemoryManager=false "
+        "patches=false fixes=false originalHandlePolicy=true");
 
     // V77_PLAYER14_FORM_LIFECYCLE_OBSERVER:
     // Install before ESM loading. Read-only PlayerCharacter vtable wrappers for
     // Load(slot06), Revert(slot12), InitItemImpl(slot13). No flag/VM/cache writes.
     V77Player14FormLifecycleObserver::Install();
 
-    // v1.22.3: Verify plugins.txt is readable from within the game process
-    Patches::EditorIdCache::VerifyPluginsTxt();
-
-    // v1.22.0: Start loading monitor — logs pipeline state every 2 seconds
-    // (switches to 200ms after TDH appears) until kDataLoaded fires.
-    Patches::EditorIdCache::LoadingMonitor::Start();
+    // V79 observer-minimal: do not start EditorIdCache verification/loading monitor.
 
     const auto messaging = SKSE::GetMessagingInterface();
-    if (!messaging->RegisterListener("SKSE", MessageHandler)) {
+    if (!messaging->RegisterListener("SKSE", V79ObserverOnlyMessageHandler)) {
         logger::error("Failed to register messaging interface listener"sv);
         return false;
     }
