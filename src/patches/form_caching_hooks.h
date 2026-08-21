@@ -2410,6 +2410,16 @@ namespace Patches::FormCaching
         // especially the V6T-proven failing owner form 0xFF00116A.
         inline constexpr std::uint32_t kV6UTargetFormId = 0xFF00116Au;
 
+        // V72_PLAYER14_CACHE_PATH_PROBE
+        // Observational-only probe for the special Player reference form 0x00000014.
+        // No extra native lookups, no cache writes, no result substitution.
+        inline constexpr std::uint32_t kV72PlayerFormId = 0x00000014u;
+        inline std::atomic<std::uint64_t> g_v72PlayerGetFormCalls{ 0 };
+        inline std::atomic<std::uint64_t> g_v72PlayerAddFormCalls{ 0 };
+        inline std::atomic<std::uint64_t> g_v72PlayerRemoveCalls{ 0 };
+        inline std::atomic<std::uint64_t> g_v72PlayerSetAtCalls{ 0 };
+        inline std::atomic<std::uint64_t> g_v72PlayerNativeInsertPosts{ 0 };
+
         // V6V_TARGET_CALLER_TRACE
         // Observational only. For the exact V6T/V6U target 0xFF00116A,
         // record caller identity and RemoveAt map identity. No extra engine
@@ -2498,6 +2508,32 @@ namespace Patches::FormCaching
                     reinterpret_cast<const void*>(a_form + 0x14),
                     formId);
 
+            const bool v72Player14 =
+                formIdOk && formId == kV72PlayerFormId;
+
+            if (v72Player14) {
+                RE::TESForm* v72CachePtr = nullptr;
+                const bool v72CacheHas =
+                    V6U_CacheLookup(formId, v72CachePtr);
+                const auto v72No =
+                    g_v72PlayerNativeInsertPosts.fetch_add(
+                        1, std::memory_order_relaxed) + 1;
+                logger::info(
+                    "V72_PLAYER14_CACHE_PATH path=NativeInsertPost "
+                    "call#{} site=+0x{:X} nativeResultRax=0x{:X} "
+                    "nativeResultAl=0x{:02X} formID=0x{:08X} form=0x{:X} "
+                    "cacheHas={} cachePtr=0x{:X} cacheAuthoritative={}",
+                    v72No, a_siteRva,
+                    static_cast<std::uintptr_t>(a_ctx.rax),
+                    static_cast<unsigned>(static_cast<std::uint8_t>(a_ctx.rax)),
+                    formId, a_form, v72CacheHas,
+                    reinterpret_cast<std::uintptr_t>(v72CachePtr),
+                    g_cacheAuthoritative.load(std::memory_order_acquire));
+                spdlog::default_logger()->flush();
+            }
+
+            // V70 mirror remains runtime-form-only. Player 0x14 is observed but
+            // never inserted into the custom cache by this V72 diagnostic.
             if (!formIdOk || !V6U_IsRuntimeFormId(formId)) {
                 return;
             }
@@ -2672,6 +2708,29 @@ namespace Patches::FormCaching
                 V6U_TryRead(a_key, v6uFormId);
             const bool v6uValueReadOk =
                 V6U_TryRead(a_value, v6uFormPtr);
+            if (v6uKeyReadOk && v6uFormId == kV72PlayerFormId) {
+                RE::TESForm* v72CachePtr = nullptr;
+                const bool v72CacheHas =
+                    V6U_CacheLookup(v6uFormId, v72CachePtr);
+                const auto v72No =
+                    g_v72PlayerSetAtCalls.fetch_add(
+                        1, std::memory_order_relaxed) + 1;
+                logger::info(
+                    "V72_PLAYER14_CACHE_PATH path=SetAtPre call#{} "
+                    "formID=0x{:08X} form=0x{:X} aThis=0x{:X} "
+                    "formMapInner=0x{:X} targetMap={} valueReadOk={} "
+                    "cacheHas={} cachePtr=0x{:X} cacheAuthoritative={}",
+                    v72No, v6uFormId,
+                    reinterpret_cast<std::uintptr_t>(v6uFormPtr),
+                    reinterpret_cast<std::uintptr_t>(a_this),
+                    reinterpret_cast<std::uintptr_t>(
+                        g_formMapInner.load(std::memory_order_acquire)),
+                    a_this == g_formMapInner.load(std::memory_order_acquire),
+                    v6uValueReadOk, v72CacheHas,
+                    reinterpret_cast<std::uintptr_t>(v72CachePtr),
+                    g_cacheAuthoritative.load(std::memory_order_acquire));
+                spdlog::default_logger()->flush();
+            }
             const bool v6uRuntime =
                 v6uKeyReadOk && V6U_IsRuntimeFormId(v6uFormId);
             const auto v6uMapInnerBefore =
@@ -2786,6 +2845,29 @@ namespace Patches::FormCaching
                 V6U_TryRead(a_key, v6uFormId);
             const bool v6uValueReadOk =
                 V6U_TryRead(a_value, v6uFormPtr);
+            if (v6uKeyReadOk && v6uFormId == kV72PlayerFormId) {
+                RE::TESForm* v72CachePtr = nullptr;
+                const bool v72CacheHas =
+                    V6U_CacheLookup(v6uFormId, v72CachePtr);
+                const auto v72No =
+                    g_v72PlayerSetAtCalls.fetch_add(
+                        1, std::memory_order_relaxed) + 1;
+                logger::info(
+                    "V72_PLAYER14_CACHE_PATH path=SetAtPre call#{} "
+                    "formID=0x{:08X} form=0x{:X} aThis=0x{:X} "
+                    "formMapInner=0x{:X} targetMap={} valueReadOk={} "
+                    "cacheHas={} cachePtr=0x{:X} cacheAuthoritative={}",
+                    v72No, v6uFormId,
+                    reinterpret_cast<std::uintptr_t>(v6uFormPtr),
+                    reinterpret_cast<std::uintptr_t>(a_this),
+                    reinterpret_cast<std::uintptr_t>(
+                        g_formMapInner.load(std::memory_order_acquire)),
+                    a_this == g_formMapInner.load(std::memory_order_acquire),
+                    v6uValueReadOk, v72CacheHas,
+                    reinterpret_cast<std::uintptr_t>(v72CachePtr),
+                    g_cacheAuthoritative.load(std::memory_order_acquire));
+                spdlog::default_logger()->flush();
+            }
             const bool v6uRuntime =
                 v6uKeyReadOk && V6U_IsRuntimeFormId(v6uFormId);
             const auto v6uMapInnerBefore =
@@ -2900,8 +2982,39 @@ namespace Patches::FormCaching
                 std::shared_lock lock(shard.mutex);
                 auto it = shard.map.find(baseId);
                 if (it != shard.map.end()) {
+                    if (a_formId == kV72PlayerFormId) {
+                        const auto v72No =
+                            g_v72PlayerGetFormCalls.fetch_add(
+                                1, std::memory_order_relaxed) + 1;
+                        logger::info(
+                            "V72_PLAYER14_CACHE_PATH path=GetForm call#{} "
+                            "phase=CacheHit formID=0x{:08X} cachePtr=0x{:X} "
+                            "cacheAuthoritative={}",
+                            v72No, a_formId,
+                            reinterpret_cast<std::uintptr_t>(it->second),
+                            g_cacheAuthoritative.load(std::memory_order_acquire));
+                        spdlog::default_logger()->flush();
+                    }
                     return it->second;
                 }
+            }
+
+            if (a_formId == kV72PlayerFormId) {
+                const auto v72No =
+                    g_v72PlayerGetFormCalls.fetch_add(
+                        1, std::memory_order_relaxed) + 1;
+                const auto v72Caller =
+                    reinterpret_cast<std::uintptr_t>(_ReturnAddress());
+                const auto v72Base = REL::Module::get().base();
+                logger::info(
+                    "V72_PLAYER14_CACHE_PATH path=GetForm call#{} "
+                    "phase=CacheMiss callerRva=+0x{:X} formID=0x{:08X} "
+                    "cacheAuthoritative={}",
+                    v72No,
+                    v72Caller >= v72Base ? v72Caller - v72Base : 0,
+                    a_formId,
+                    g_cacheAuthoritative.load(std::memory_order_acquire));
+                spdlog::default_logger()->flush();
             }
 
             // v1.22.86: After kDataLoaded, the cache is authoritative.
@@ -2985,6 +3098,18 @@ namespace Patches::FormCaching
             // During loading only: fall through to native GetFormByNumericId.
             RE::TESForm* formPointer = g_hk_GetFormByNumericId.call<RE::TESForm*>(a_formId);
 
+            if (a_formId == kV72PlayerFormId) {
+                logger::info(
+                    "V72_PLAYER14_CACHE_PATH path=GetForm "
+                    "phase=NaturalNativeResult formID=0x{:08X} result=0x{:X} "
+                    "willCache={} cacheAuthoritative={}",
+                    a_formId,
+                    reinterpret_cast<std::uintptr_t>(formPointer),
+                    formPointer != nullptr,
+                    g_cacheAuthoritative.load(std::memory_order_acquire));
+                spdlog::default_logger()->flush();
+            }
+
             if (formPointer != nullptr) {
                 std::unique_lock lock(shard.mutex);
                 shard.map.emplace(baseId, formPointer);
@@ -3008,7 +3133,8 @@ namespace Patches::FormCaching
             const auto v6uFormId = *a_formIdPtr;
             RE::TESForm* v6uCacheBeforePtr = nullptr;
             const bool v6uCacheBefore =
-                V6U_IsRuntimeFormId(v6uFormId) &&
+                (V6U_IsRuntimeFormId(v6uFormId) ||
+                    v6uFormId == kV72PlayerFormId) &&
                 V6U_CacheLookup(v6uFormId, v6uCacheBeforePtr);
 
             const auto v6vCaller =
@@ -3025,6 +3151,29 @@ namespace Patches::FormCaching
                     : nullptr;
 
             const auto result = g_hk_RemoveAt.call<std::uint64_t>(a_self, a_formIdPtr, a_prevValueFunctor);
+
+            if (v6uFormId == kV72PlayerFormId) {
+                const auto v72No =
+                    g_v72PlayerRemoveCalls.fetch_add(
+                        1, std::memory_order_relaxed) + 1;
+                logger::info(
+                    "V72_PLAYER14_CACHE_PATH path=RemoveAt call#{} "
+                    "formID=0x{:08X} result={} aSelf=0x{:X} "
+                    "formMap=0x{:X} formMapInner=0x{:X} "
+                    "selfIsFormMap={} selfIsInner={} "
+                    "cacheBefore={} cacheBeforePtr=0x{:X} "
+                    "cacheAuthoritative={}",
+                    v72No, v6uFormId, result,
+                    reinterpret_cast<std::uintptr_t>(a_self),
+                    reinterpret_cast<std::uintptr_t>(v6vFormMap),
+                    reinterpret_cast<std::uintptr_t>(v6vFormMapInner),
+                    reinterpret_cast<void*>(a_self) == v6vFormMap,
+                    reinterpret_cast<void*>(a_self) == v6vFormMapInner,
+                    v6uCacheBefore,
+                    reinterpret_cast<std::uintptr_t>(v6uCacheBeforePtr),
+                    g_cacheAuthoritative.load(std::memory_order_acquire));
+                spdlog::default_logger()->flush();
+            }
 
             if (v6uFormId == kV6UTargetFormId) {
                 logger::info(
@@ -3219,6 +3368,32 @@ namespace Patches::FormCaching
                 g_addFormNullCalls.fetch_add(1, std::memory_order_relaxed);
             } else {
                 const auto v6uFormId = a_form->GetFormID();
+                if (v6uFormId == kV72PlayerFormId) {
+                    RE::TESForm* v72CachePtr = nullptr;
+                    const bool v72CacheHas =
+                        V6U_CacheLookup(v6uFormId, v72CachePtr);
+                    const auto v72No =
+                        g_v72PlayerAddFormCalls.fetch_add(
+                            1, std::memory_order_relaxed) + 1;
+                    const auto v72Caller =
+                        reinterpret_cast<std::uintptr_t>(_ReturnAddress());
+                    const auto v72Base = REL::Module::get().base();
+                    logger::info(
+                        "V72_PLAYER14_CACHE_PATH path=AddForm call#{} "
+                        "callerRva=+0x{:X} formID=0x{:08X} form=0x{:X} "
+                        "formType=0x{:02X} cacheHas={} cachePtr=0x{:X} "
+                        "cacheAuthoritative={}",
+                        v72No,
+                        v72Caller >= v72Base ? v72Caller - v72Base : 0,
+                        v6uFormId,
+                        reinterpret_cast<std::uintptr_t>(a_form),
+                        static_cast<unsigned>(
+                            static_cast<std::uint8_t>(a_form->GetFormType())),
+                        v72CacheHas,
+                        reinterpret_cast<std::uintptr_t>(v72CachePtr),
+                        g_cacheAuthoritative.load(std::memory_order_acquire));
+                    spdlog::default_logger()->flush();
+                }
                 if (V6U_IsRuntimeFormId(v6uFormId)) {
                     RE::TESForm* v6uCachedPtr = nullptr;
                     const bool v6uCacheHas =

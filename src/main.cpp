@@ -71,6 +71,24 @@ void MessageHandler(SKSE::MessagingInterface::Message* a_msg)
                 Patches::FormCaching::detail::g_cacheAuthoritative.store(true, std::memory_order_release);
                 logger::info("v1.22.86: Form cache is now AUTHORITATIVE — no native map fallback");
 
+                // V72_PLAYER14_CACHE_PATH_PROBE: custom-cache snapshot only.
+                // No native lookup and no cache mutation.
+                {
+                    RE::TESForm* player14CachePtr = nullptr;
+                    const bool player14CacheHas =
+                        Patches::FormCaching::detail::V6U_CacheLookup(
+                            Patches::FormCaching::detail::kV72PlayerFormId,
+                            player14CachePtr);
+                    logger::info(
+                        "V72_PLAYER14_CACHE_BOUNDARY boundary=kDataLoaded "
+                        "formID=0x00000014 cacheHas={} cachePtr=0x{:X} "
+                        "cacheAuthoritative={}",
+                        player14CacheHas,
+                        reinterpret_cast<std::uintptr_t>(player14CachePtr),
+                        Patches::FormCaching::detail::g_cacheAuthoritative.load(
+                            std::memory_order_acquire));
+                }
+
                 // v1.22.96: Diagnostic — verify sentinel state at kDataLoaded
                 logger::info("v1.22.96: sentinel={} grows={} zeroPage=0x{:X} zp+0x10=0x{:X}",
                     Patches::FormCaching::detail::g_bstSentinel.load(std::memory_order_acquire) ?
@@ -134,6 +152,25 @@ void MessageHandler(SKSE::MessagingInterface::Message* a_msg)
         }
     case SKSE::MessagingInterface::kNewGame:
         {
+            // V72_PLAYER14_CACHE_PATH_PROBE: custom-cache snapshot only.
+            // No native lookup and no cache mutation.
+            {
+                RE::TESForm* player14CachePtr = nullptr;
+                const bool player14CacheHas =
+                    Patches::FormCaching::detail::V6U_CacheLookup(
+                        Patches::FormCaching::detail::kV72PlayerFormId,
+                        player14CachePtr);
+                logger::info(
+                    "V72_PLAYER14_CACHE_BOUNDARY boundary=kNewGame "
+                    "formID=0x00000014 cacheHas={} cachePtr=0x{:X} "
+                    "cacheAuthoritative={}",
+                    player14CacheHas,
+                    reinterpret_cast<std::uintptr_t>(player14CachePtr),
+                    Patches::FormCaching::detail::g_cacheAuthoritative.load(
+                        std::memory_order_acquire));
+                spdlog::default_logger()->flush();
+            }
+
             // v1.22.86: Do NOT clear form cache on New Game.
             // Manual New Game does NOT call ClearData — ESM forms persist in memory
             // at the same addresses. Clearing the cache forced 900+ lookups to fall
