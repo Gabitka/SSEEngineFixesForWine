@@ -295,9 +295,9 @@ namespace V74Player14VMLifecycleObserver
             return false;
         }
 
-        if (!PrepareShadow(vmInterface, g_vmShadow, g_vmVptrSlot, g_vmOriginalVtable) ||
-            !PrepareShadow(bindInterface, g_bindShadow, g_bindVptrSlot, g_bindOriginalVtable) ||
-            !PrepareShadow(handlePolicy, g_handleShadow, g_handleVptrSlot, g_handleOriginalVtable)) {
+        if (!PrepareShadow<kIVirtualMachineVfuncCount>(vmInterface, g_vmShadow, g_vmVptrSlot, g_vmOriginalVtable) ||
+            !PrepareShadow<kBindInterfaceVfuncCount>(bindInterface, g_bindShadow, g_bindVptrSlot, g_bindOriginalVtable) ||
+            !PrepareShadow<kHandlePolicyVfuncCount>(handlePolicy, g_handleShadow, g_handleVptrSlot, g_handleOriginalVtable)) {
             logger::error("V74_PLAYER14_VM_LIFECYCLE_INSTALL shadowPreparationFailed=true variant=V2_NONREENTRANT");
             return false;
         }
