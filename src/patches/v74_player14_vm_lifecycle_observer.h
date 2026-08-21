@@ -28,6 +28,7 @@ namespace V74Player14VMLifecycleObserver
         inline std::uintptr_t* g_handleOriginalVtable = nullptr;
 
         inline std::atomic<std::uint64_t> g_sequence{ 0 };
+        inline std::atomic<std::uint64_t> g_policySequence{ 0 };
         inline bool g_installed = false;
 
         using MoveBoundObjects_t = void (*)(RE::BSScript::IVirtualMachine*, RE::VMHandle, RE::VMHandle);
@@ -38,6 +39,9 @@ namespace V74Player14VMLifecycleObserver
         using RemoveAllDiskLoadedBoundObjects_t = void (*)(RE::BSScript::IVMObjectBindInterface*, RE::VMHandle);
         using HandleCObjectDeletion_t = void (*)(RE::BSScript::IVMObjectBindInterface*, RE::VMHandle);
         using UnbindObject_t = void (*)(RE::BSScript::IVMObjectBindInterface*, const RE::BSTSmartPointer<RE::BSScript::Object>&);
+        using HandleIsType_t = bool (*)(const RE::BSScript::IObjectHandlePolicy*, RE::VMTypeID, RE::VMHandle);
+        using IsHandleObjectAvailable_t = bool (*)(const RE::BSScript::IObjectHandlePolicy*, RE::VMHandle);
+        using GetObjectForHandle_t = void* (*)(const RE::BSScript::IObjectHandlePolicy*, RE::VMTypeID, RE::VMHandle);
         using PersistHandle_t = void (*)(RE::BSScript::IObjectHandlePolicy*, RE::VMHandle);
         using ReleaseHandle_t = void (*)(RE::BSScript::IObjectHandlePolicy*, RE::VMHandle);
 
@@ -49,6 +53,9 @@ namespace V74Player14VMLifecycleObserver
         inline RemoveAllDiskLoadedBoundObjects_t g_removeAllDiskLoadedBoundObjects = nullptr;
         inline HandleCObjectDeletion_t g_handleCObjectDeletion = nullptr;
         inline UnbindObject_t g_unbindObject = nullptr;
+        inline HandleIsType_t g_handleIsType = nullptr;
+        inline IsHandleObjectAvailable_t g_isHandleObjectAvailable = nullptr;
+        inline GetObjectForHandle_t g_getObjectForHandle = nullptr;
         inline PersistHandle_t g_persistHandle = nullptr;
         inline ReleaseHandle_t g_releaseHandle = nullptr;
 
@@ -61,6 +68,11 @@ namespace V74Player14VMLifecycleObserver
         inline std::uint64_t NextSequence()
         {
             return g_sequence.fetch_add(1, std::memory_order_relaxed) + 1;
+        }
+
+        inline std::uint64_t NextPolicySequence()
+        {
+            return g_policySequence.fetch_add(1, std::memory_order_relaxed) + 1;
         }
 
         template <std::size_t N>
@@ -241,6 +253,70 @@ namespace V74Player14VMLifecycleObserver
             if (hit) LogLifecycleEvent("UnbindObject", "exit", seq, caller, objectHandle, 0, a_object.get());
         }
 
+        inline void LogHandlePolicyResult(
+            const char* a_event,
+            std::uint64_t a_sequence,
+            std::uintptr_t a_caller,
+            RE::VMTypeID a_typeID,
+            RE::VMHandle a_handle,
+            bool a_boolResult,
+            const void* a_ptrResult)
+        {
+            const auto base = REL::Module::get().base();
+            const auto callerRva = a_caller >= base ? a_caller - base : 0;
+            logger::info(
+                "V75_PLAYER14_HANDLEPOLICY seq={} event={} phase=exit "
+                "caller=0x{:X} callerMinusSkyrimBase=0x{:X} "
+                "typeID=0x{:X} handle=0x{:X} boolResult={} ptrResult=0x{:X}",
+                a_sequence,
+                a_event ? a_event : "(null)",
+                a_caller,
+                callerRva,
+                static_cast<std::uint64_t>(a_typeID),
+                static_cast<std::uint64_t>(a_handle),
+                a_boolResult,
+                reinterpret_cast<std::uintptr_t>(a_ptrResult));
+            spdlog::default_logger()->flush();
+        }
+
+        inline bool HandleIsType(
+            const RE::BSScript::IObjectHandlePolicy* a_self,
+            RE::VMTypeID a_typeID,
+            RE::VMHandle a_handle)
+        {
+            const bool hit = IsObservedHandle(a_handle);
+            const auto seq = hit ? NextPolicySequence() : 0;
+            const auto caller = hit ? reinterpret_cast<std::uintptr_t>(_ReturnAddress()) : 0;
+            const bool result = g_handleIsType(a_self, a_typeID, a_handle);
+            if (hit) LogHandlePolicyResult("HandleIsType", seq, caller, a_typeID, a_handle, result, nullptr);
+            return result;
+        }
+
+        inline bool IsHandleObjectAvailable(
+            const RE::BSScript::IObjectHandlePolicy* a_self,
+            RE::VMHandle a_handle)
+        {
+            const bool hit = IsObservedHandle(a_handle);
+            const auto seq = hit ? NextPolicySequence() : 0;
+            const auto caller = hit ? reinterpret_cast<std::uintptr_t>(_ReturnAddress()) : 0;
+            const bool result = g_isHandleObjectAvailable(a_self, a_handle);
+            if (hit) LogHandlePolicyResult("IsHandleObjectAvailable", seq, caller, 0, a_handle, result, nullptr);
+            return result;
+        }
+
+        inline void* GetObjectForHandle(
+            const RE::BSScript::IObjectHandlePolicy* a_self,
+            RE::VMTypeID a_typeID,
+            RE::VMHandle a_handle)
+        {
+            const bool hit = IsObservedHandle(a_handle);
+            const auto seq = hit ? NextPolicySequence() : 0;
+            const auto caller = hit ? reinterpret_cast<std::uintptr_t>(_ReturnAddress()) : 0;
+            void* result = g_getObjectForHandle(a_self, a_typeID, a_handle);
+            if (hit) LogHandlePolicyResult("GetObjectForHandle", seq, caller, a_typeID, a_handle, result != nullptr, result);
+            return result;
+        }
+
         inline void PersistHandle(
             RE::BSScript::IObjectHandlePolicy* a_self,
             RE::VMHandle a_handle)
@@ -310,13 +386,17 @@ namespace V74Player14VMLifecycleObserver
         g_removeAllDiskLoadedBoundObjects = Entry<RemoveAllDiskLoadedBoundObjects_t>(g_bindOriginalVtable, 0x06);
         g_handleCObjectDeletion = Entry<HandleCObjectDeletion_t>(g_bindOriginalVtable, 0x07);
         g_unbindObject = Entry<UnbindObject_t>(g_bindOriginalVtable, 0x08);
+        g_handleIsType = Entry<HandleIsType_t>(g_handleOriginalVtable, 0x01);
+        g_isHandleObjectAvailable = Entry<IsHandleObjectAvailable_t>(g_handleOriginalVtable, 0x02);
+        g_getObjectForHandle = Entry<GetObjectForHandle_t>(g_handleOriginalVtable, 0x08);
         g_persistHandle = Entry<PersistHandle_t>(g_handleOriginalVtable, 0x09);
         g_releaseHandle = Entry<ReleaseHandle_t>(g_handleOriginalVtable, 0x0A);
 
         if (!g_moveBoundObjects || !g_resetAllBoundObjects || !g_bindObject ||
             !g_handleLoadedBinding || !g_removeAllBoundObjects ||
             !g_removeAllDiskLoadedBoundObjects || !g_handleCObjectDeletion ||
-            !g_unbindObject || !g_persistHandle || !g_releaseHandle) {
+            !g_unbindObject || !g_handleIsType || !g_isHandleObjectAvailable ||
+            !g_getObjectForHandle || !g_persistHandle || !g_releaseHandle) {
             logger::error("V74_PLAYER14_VM_LIFECYCLE_INSTALL originalEntryNull=true variant=V2_NONREENTRANT");
             return false;
         }
@@ -329,6 +409,9 @@ namespace V74Player14VMLifecycleObserver
         g_bindShadow[1 + 0x06] = reinterpret_cast<std::uintptr_t>(&RemoveAllDiskLoadedBoundObjects);
         g_bindShadow[1 + 0x07] = reinterpret_cast<std::uintptr_t>(&HandleCObjectDeletion);
         g_bindShadow[1 + 0x08] = reinterpret_cast<std::uintptr_t>(&UnbindObject);
+        g_handleShadow[1 + 0x01] = reinterpret_cast<std::uintptr_t>(&HandleIsType);
+        g_handleShadow[1 + 0x02] = reinterpret_cast<std::uintptr_t>(&IsHandleObjectAvailable);
+        g_handleShadow[1 + 0x08] = reinterpret_cast<std::uintptr_t>(&GetObjectForHandle);
         g_handleShadow[1 + 0x09] = reinterpret_cast<std::uintptr_t>(&PersistHandle);
         g_handleShadow[1 + 0x0A] = reinterpret_cast<std::uintptr_t>(&ReleaseHandle);
 
@@ -339,6 +422,12 @@ namespace V74Player14VMLifecycleObserver
         *g_bindVptrSlot = g_bindShadow.data() + 1;
         *g_handleVptrSlot = g_handleShadow.data() + 1;
         g_installed = true;
+
+        logger::info(
+            "V75_PLAYER14_HANDLEPOLICY_INSTALL installed=true slots=01,02,08 "
+            "mode=exact-handle-postforward-result-only observedHandle=0x{:X}",
+            static_cast<std::uint64_t>(kObservedPlayerHandle));
+        spdlog::default_logger()->flush();
 
         logger::info(
             "V74_PLAYER14_VM_LIFECYCLE_INSTALL installed=true variant=V2_NONREENTRANT "
