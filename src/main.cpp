@@ -24,6 +24,7 @@
 #include "patches/editor_id_cache.h"
 #include "patches/form_caching.h"
 #include "patches/v74_player14_vm_lifecycle_observer.h"
+#include "patches/v77_player14_form_lifecycle_observer.h"
 #include "patches/memory_manager.h"
 #include "patches/patches.h"
 #include "patches/save_added_sound_categories.h"
@@ -497,6 +498,11 @@ extern "C" __declspec(dllexport) bool SKSEAPI SKSEPlugin_Load(const SKSE::LoadIn
     // crash when hooks are installed during the d3dx9_42.dll preload phase.
     Patches::Install();
     Fixes::Install();
+
+    // V77_PLAYER14_FORM_LIFECYCLE_OBSERVER:
+    // Install before ESM loading. Read-only PlayerCharacter vtable wrappers for
+    // Load(slot06), Revert(slot12), InitItemImpl(slot13). No flag/VM/cache writes.
+    V77Player14FormLifecycleObserver::Install();
 
     // v1.22.3: Verify plugins.txt is readable from within the game process
     Patches::EditorIdCache::VerifyPluginsTxt();

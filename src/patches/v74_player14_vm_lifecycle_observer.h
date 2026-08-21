@@ -300,23 +300,16 @@ namespace V74Player14VMLifecycleObserver
             const auto seq = hit ? NextPolicySequence() : 0;
             const auto caller = hit ? reinterpret_cast<std::uintptr_t>(_ReturnAddress()) : 0;
             const bool originalResult = g_isHandleObjectAvailable(a_self, a_handle);
-            const bool effectiveResult = hit && !originalResult ? true : originalResult;
             if (hit) {
                 LogHandlePolicyResult("IsHandleObjectAvailable", seq, caller, 0, a_handle, originalResult, nullptr);
-                if (!originalResult) {
-                    const auto base = REL::Module::get().base();
-                    const auto callerRva = caller >= base ? caller - base : 0;
-                    logger::info(
-                        "V76_PLAYER14_AVAILABILITY_SHIM seq={} caller=0x{:X} callerMinusSkyrimBase=0x{:X} "
-                        "handle=0x{:X} originalResult=false effectiveResult=true",
-                        seq,
-                        caller,
-                        callerRva,
-                        static_cast<std::uint64_t>(a_handle));
-                    spdlog::default_logger()->flush();
-                }
+                logger::info(
+                    "V77_PLAYER14_AVAILABILITY_ORIGINAL_PRESERVED seq={} handle=0x{:X} result={}",
+                    seq,
+                    static_cast<std::uint64_t>(a_handle),
+                    originalResult);
+                spdlog::default_logger()->flush();
             }
-            return effectiveResult;
+            return originalResult;
         }
 
         inline void* GetObjectForHandle(
