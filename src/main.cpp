@@ -31,6 +31,114 @@
 
 std::chrono::high_resolution_clock::time_point start;
 
+// V73_PLAYER14_VM_BIND_STATE
+// Diagnostic queries only. This function never calls BindObject/CreateObject,
+// MoveBoundObjects/ResetAllBoundObjects, never writes g_formCache, and never
+// substitutes any game return value.
+void V73LogPlayer14VMBindingState(const char* a_boundary)
+{
+    auto* player = RE::PlayerCharacter::GetSingleton();
+
+    RE::TESForm* cachePtr = nullptr;
+    const bool cacheHas =
+        Patches::FormCaching::detail::V6U_CacheLookup(
+            Patches::FormCaching::detail::kV72PlayerFormId,
+            cachePtr);
+
+    auto* vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
+    auto* handlePolicy = vm ? vm->GetObjectHandlePolicy() : nullptr;
+
+    RE::VMHandle emptyHandle = 0;
+    RE::VMHandle playerHandle = 0;
+    bool handleNonEmpty = false;
+    bool handleIsActor = false;
+    bool handleAvailable = false;
+    RE::TESForm* handleRoundTrip = nullptr;
+
+    RE::BSTSmartPointer<RE::BSScript::Object> actorObject;
+    bool boundActorFound = false;
+    RE::VMHandle boundActorHandle = 0;
+    bool boundActorConstructed = false;
+    bool boundActorInitialized = false;
+    bool boundActorValid = false;
+
+    if (handlePolicy) {
+        emptyHandle = handlePolicy->EmptyHandle();
+
+        // GetHandleForObject is a const handle-policy query. V73 does not bind
+        // the returned handle or create a script object.
+        if (player) {
+            playerHandle =
+                handlePolicy->GetHandleForObject(
+                    RE::PlayerCharacter::FORMTYPE, player);
+            handleNonEmpty = playerHandle != emptyHandle;
+            if (handleNonEmpty) {
+                handleIsActor =
+                    handlePolicy->HandleIsType(
+                        RE::PlayerCharacter::FORMTYPE, playerHandle);
+                handleAvailable =
+                    handlePolicy->IsHandleObjectAvailable(playerHandle);
+                handleRoundTrip =
+                    handlePolicy->GetObjectForHandle(
+                        RE::PlayerCharacter::FORMTYPE, playerHandle);
+            }
+        }
+    }
+
+    if (vm && handleNonEmpty) {
+        boundActorFound =
+            vm->FindBoundObject(playerHandle, "Actor", actorObject);
+        if (boundActorFound && actorObject) {
+            boundActorHandle = actorObject->GetHandle();
+            boundActorConstructed = actorObject->IsConstructed();
+            boundActorInitialized = actorObject->IsInitialized();
+            boundActorValid = actorObject->IsValid();
+        }
+    }
+
+    const bool singletonEqualsCache =
+        player != nullptr && cacheHas &&
+        static_cast<RE::TESForm*>(player) == cachePtr;
+    const bool roundTripEqualsSingleton =
+        player != nullptr && handleRoundTrip != nullptr &&
+        handleRoundTrip == static_cast<RE::TESForm*>(player);
+
+    logger::info(
+        "V73_PLAYER14_VM_BIND_STATE boundary={} "
+        "singleton=0x{:X} singletonFormID=0x{:08X} "
+        "cacheHas={} cachePtr=0x{:X} singletonEqualsCache={} "
+        "vm=0x{:X} handlePolicy=0x{:X} "
+        "emptyHandle=0x{:X} playerHandle=0x{:X} handleNonEmpty={} "
+        "handleIsActor={} handleAvailable={} handleRoundTrip=0x{:X} "
+        "roundTripEqualsSingleton={} boundActorFound={} "
+        "boundActorObject=0x{:X} boundActorHandle=0x{:X} "
+        "boundHandleMatches={} objectConstructed={} objectInitialized={} "
+        "objectValid={}",
+        a_boundary ? a_boundary : "(null)",
+        reinterpret_cast<std::uintptr_t>(player),
+        player ? player->GetFormID() : 0,
+        cacheHas,
+        reinterpret_cast<std::uintptr_t>(cachePtr),
+        singletonEqualsCache,
+        reinterpret_cast<std::uintptr_t>(vm),
+        reinterpret_cast<std::uintptr_t>(handlePolicy),
+        static_cast<std::uint64_t>(emptyHandle),
+        static_cast<std::uint64_t>(playerHandle),
+        handleNonEmpty,
+        handleIsActor,
+        handleAvailable,
+        reinterpret_cast<std::uintptr_t>(handleRoundTrip),
+        roundTripEqualsSingleton,
+        boundActorFound,
+        reinterpret_cast<std::uintptr_t>(actorObject.get()),
+        static_cast<std::uint64_t>(boundActorHandle),
+        boundActorFound && boundActorHandle == playerHandle,
+        boundActorConstructed,
+        boundActorInitialized,
+        boundActorValid);
+    spdlog::default_logger()->flush();
+}
+
 void MessageHandler(SKSE::MessagingInterface::Message* a_msg)
 {
     switch (a_msg->type) {
@@ -88,6 +196,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* a_msg)
                         Patches::FormCaching::detail::g_cacheAuthoritative.load(
                             std::memory_order_acquire));
                 }
+                V73LogPlayer14VMBindingState("kDataLoaded");
 
                 // v1.22.96: Diagnostic — verify sentinel state at kDataLoaded
                 logger::info("v1.22.96: sentinel={} grows={} zeroPage=0x{:X} zp+0x10=0x{:X}",
@@ -170,6 +279,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* a_msg)
                         std::memory_order_acquire));
                 spdlog::default_logger()->flush();
             }
+            V73LogPlayer14VMBindingState("kNewGame-enter");
 
             // v1.22.86: Do NOT clear form cache on New Game.
             // Manual New Game does NOT call ClearData — ESM forms persist in memory
@@ -270,6 +380,21 @@ void MessageHandler(SKSE::MessagingInterface::Message* a_msg)
 
             if (Settings::Warnings::bRefHandleLimit.GetValue()) {
                 Warnings::WarnActiveRefrHandleCount(Settings::Warnings::uRefrLoadedGameLimit.GetValue());
+            }
+
+            V73LogPlayer14VMBindingState("kNewGame-exit");
+            if (auto* taskInterface = SKSE::GetTaskInterface()) {
+                taskInterface->AddTask([]() {
+                    V73LogPlayer14VMBindingState("kNewGame-task");
+                });
+                logger::info(
+                    "V73_PLAYER14_VM_BIND_STATE queued one read-only "
+                    "post-kNewGame SKSE task snapshot");
+                spdlog::default_logger()->flush();
+            } else {
+                logger::warn(
+                    "V73_PLAYER14_VM_BIND_STATE SKSE task interface unavailable; "
+                    "post-kNewGame task snapshot not queued");
             }
             break;
         }

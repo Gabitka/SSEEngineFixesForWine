@@ -2420,6 +2420,11 @@ namespace Patches::FormCaching
         inline std::atomic<std::uint64_t> g_v72PlayerSetAtCalls{ 0 };
         inline std::atomic<std::uint64_t> g_v72PlayerNativeInsertPosts{ 0 };
 
+        // V73_PLAYER14_SINGLETON_COMPARE
+        // Read-only comparison between the authoritative custom-cache pointer and
+        // PlayerCharacter::GetSingleton(). Never writes either object or cache.
+        inline std::atomic<std::uint64_t> g_v73PlayerSingletonMismatchCount{ 0 };
+
         // V6V_TARGET_CALLER_TRACE
         // Observational only. For the exact V6T/V6U target 0xFF00116A,
         // record caller identity and RemoveAt map identity. No extra engine
@@ -2529,6 +2534,16 @@ namespace Patches::FormCaching
                     formId, a_form, v72CacheHas,
                     reinterpret_cast<std::uintptr_t>(v72CachePtr),
                     g_cacheAuthoritative.load(std::memory_order_acquire));
+                spdlog::default_logger()->flush();
+
+                auto* v73PlayerSingleton = RE::PlayerCharacter::GetSingleton();
+                logger::info(
+                    "V73_PLAYER14_SINGLETON_COMPARE path=NativeInsertPost "
+                    "form=0x{:X} singleton=0x{:X} same={}",
+                    a_form,
+                    reinterpret_cast<std::uintptr_t>(v73PlayerSingleton),
+                    v73PlayerSingleton != nullptr &&
+                        reinterpret_cast<std::uintptr_t>(v73PlayerSingleton) == a_form);
                 spdlog::default_logger()->flush();
             }
 
@@ -2986,14 +3001,43 @@ namespace Patches::FormCaching
                         const auto v72No =
                             g_v72PlayerGetFormCalls.fetch_add(
                                 1, std::memory_order_relaxed) + 1;
-                        logger::info(
-                            "V72_PLAYER14_CACHE_PATH path=GetForm call#{} "
-                            "phase=CacheHit formID=0x{:08X} cachePtr=0x{:X} "
-                            "cacheAuthoritative={}",
-                            v72No, a_formId,
-                            reinterpret_cast<std::uintptr_t>(it->second),
-                            g_cacheAuthoritative.load(std::memory_order_acquire));
-                        spdlog::default_logger()->flush();
+                        auto* v73PlayerSingleton = RE::PlayerCharacter::GetSingleton();
+                        const bool v73SingletonPresent = v73PlayerSingleton != nullptr;
+                        const bool v73Same =
+                            v73SingletonPresent &&
+                            static_cast<RE::TESForm*>(v73PlayerSingleton) == it->second;
+                        std::uint64_t v73MismatchNo = 0;
+                        if (v73SingletonPresent && !v73Same) {
+                            v73MismatchNo =
+                                g_v73PlayerSingletonMismatchCount.fetch_add(
+                                    1, std::memory_order_relaxed) + 1;
+                        }
+
+                        // V73 reduces V72's 56k-per-run cache-hit logging: keep
+                        // the first few hits, every 10kth hit, and every genuine
+                        // singleton/cache mismatch. Pointer comparison still runs
+                        // on every natural Player14 cache hit and is read-only.
+                        const bool v73Sample =
+                            v72No <= 4 || (v72No % 10000u) == 0u ||
+                            (v73SingletonPresent && !v73Same);
+                        if (v73Sample) {
+                            logger::info(
+                                "V72_PLAYER14_CACHE_PATH path=GetForm call#{} "
+                                "phase=CacheHit formID=0x{:08X} cachePtr=0x{:X} "
+                                "cacheAuthoritative={}",
+                                v72No, a_formId,
+                                reinterpret_cast<std::uintptr_t>(it->second),
+                                g_cacheAuthoritative.load(std::memory_order_acquire));
+                            logger::info(
+                                "V73_PLAYER14_SINGLETON_COMPARE path=GetFormCacheHit "
+                                "call#{} cachePtr=0x{:X} singleton=0x{:X} "
+                                "singletonPresent={} same={} mismatch#={}",
+                                v72No,
+                                reinterpret_cast<std::uintptr_t>(it->second),
+                                reinterpret_cast<std::uintptr_t>(v73PlayerSingleton),
+                                v73SingletonPresent, v73Same, v73MismatchNo);
+                            spdlog::default_logger()->flush();
+                        }
                     }
                     return it->second;
                 }
@@ -3107,6 +3151,14 @@ namespace Patches::FormCaching
                     reinterpret_cast<std::uintptr_t>(formPointer),
                     formPointer != nullptr,
                     g_cacheAuthoritative.load(std::memory_order_acquire));
+                auto* v73PlayerSingleton = RE::PlayerCharacter::GetSingleton();
+                logger::info(
+                    "V73_PLAYER14_SINGLETON_COMPARE path=NaturalNativeResult "
+                    "result=0x{:X} singleton=0x{:X} same={}",
+                    reinterpret_cast<std::uintptr_t>(formPointer),
+                    reinterpret_cast<std::uintptr_t>(v73PlayerSingleton),
+                    formPointer != nullptr && v73PlayerSingleton != nullptr &&
+                        formPointer == static_cast<RE::TESForm*>(v73PlayerSingleton));
                 spdlog::default_logger()->flush();
             }
 
