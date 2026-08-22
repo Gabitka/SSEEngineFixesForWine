@@ -21,6 +21,7 @@
 #include "fixes/fixes.h"
 #include "fixes/save_screenshots.h"
 #include "fixes/tree_reflections.h"
+#include "fixes/wine_null_actor_base_crash.h"
 #include "patches/editor_id_cache.h"
 #include "patches/form_caching.h"
 #include "patches/v74_player14_vm_lifecycle_observer.h"
@@ -570,8 +571,11 @@ extern "C" __declspec(dllexport) bool SKSEAPI SKSEPlugin_Load(const SKSE::LoadIn
         return false;
     }
 
-    // V79 observer-minimal deliberately does not create the EngineFixes hook trampoline.
-    // The retained V77 vtable observer and V75/V74 instance-vptr observer do not need it.
+    // V80_WINE_NULL_ACTOR_BASE_ONLY
+    // Restore only the hook-trampoline infrastructure required by the single
+    // causal candidate below. No other EngineFixes patch/fix group is restored.
+    auto& trampoline = SKSE::GetTrampoline();
+    trampoline.create(1 << 13);
 
     Settings::Load();
 
@@ -581,19 +585,31 @@ extern "C" __declspec(dllexport) bool SKSEAPI SKSEPlugin_Load(const SKSE::LoadIn
         logger::trace("enabled verbose logging"sv);
     }
 
-    // V79_V2_ENGINEFIXES_OBSERVER_MINIMAL
-    // Deliberately skip ordinary EngineFixes runtime behavior while retaining only
-    // the orthogonal Wine/CrossOver Address Library dialog suppressor. Without this
-    // one hook, an invisible modal SKSE warning can itself mimic a loading stall.
-    //   - no WineMemoryManager replacement
-    //   - no Patches::Install()
-    //   - no Fixes::Install()
-    //   - retain only SuppressAddressLibraryDialog::Install()
+    // V80_WINE_NULL_ACTOR_BASE_ONLY
+    // Keep the V79 observer-minimal boundary and restore exactly one semantic
+    // EngineFixes candidate: WineNullActorBaseCrash. V78 proved this fix was
+    // active and that its parentCell guard skipped REL 36630 immediately before
+    // Player14 original availability was observed false at kDataLoaded.
+    //
+    // Deliberately still omit:
+    //   - WineMemoryManager replacement
+    //   - Patches::Install()
+    //   - bulk Fixes::Install()
+    //   - EditorIdCache verification/loading monitor
+    // Retain the orthogonal Address Library warning-dialog suppressor.
     Patches::SuppressAddressLibraryDialog::Install();
+
+    const bool wineNullActorBaseCrashEnabled =
+        Settings::Fixes::bWineNullActorBaseCrash.GetValue();
+    if (wineNullActorBaseCrashEnabled)
+        Fixes::WineNullActorBaseCrash::Install();
+
     logger::warn(
-        "V79_V2_ENGINEFIXES_OBSERVER_MINIMAL active=true "
-        "addressLibraryDialogSuppressor=true wineMemoryManager=false "
-        "patches=false fixes=false originalHandlePolicy=true");
+        "V80_WINE_NULL_ACTOR_BASE_ONLY active=true "
+        "addressLibraryDialogSuppressor=true trampoline=true "
+        "wineNullActorBaseCrashSetting={} wineMemoryManager=false "
+        "patches=false fixesBulk=false editorId=false originalHandlePolicy=true",
+        wineNullActorBaseCrashEnabled);
 
     // V77_PLAYER14_FORM_LIFECYCLE_OBSERVER:
     // Install before ESM loading. Read-only PlayerCharacter vtable wrappers for
