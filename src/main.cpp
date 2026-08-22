@@ -56,6 +56,34 @@ public:
         logger::info("V95_MENU_EVENT name={} opening={}",
             a_event->menuName.c_str() ? a_event->menuName.c_str() : "(null)",
             a_event->opening);
+
+        // V96: V95 proved HUD can open while Main Menu remains open.
+        // Queue one normal engine kHide message only in that exact state.
+        static bool v96HideIssued = false;
+        if (!v96HideIssued && a_event->opening &&
+            a_event->menuName == RE::HUDMenu::MENU_NAME) {
+            auto* ui = RE::UI::GetSingleton();
+            const bool mainMenuStillOpen =
+                ui && ui->IsMenuOpen(RE::MainMenu::MENU_NAME);
+            logger::warn(
+                "V96_HUD_TRANSITION hudOpening=true mainMenuStillOpen={}",
+                mainMenuStillOpen);
+            if (mainMenuStillOpen) {
+                if (auto* queue = RE::UIMessageQueue::GetSingleton()) {
+                    v96HideIssued = true;
+                    queue->AddMessage(
+                        RE::BSFixedString(RE::MainMenu::MENU_NAME),
+                        RE::UI_MESSAGE_TYPE::kHide,
+                        nullptr);
+                    logger::warn(
+                        "V96_MAINMENU_HIDE_QUEUED reason=hud_open_while_mainmenu_open");
+                } else {
+                    logger::warn(
+                        "V96_MAINMENU_HIDE_NOT_QUEUED reason=ui_message_queue_null");
+                }
+            }
+        }
+
         spdlog::default_logger()->flush();
         return RE::BSEventNotifyControl::kContinue;
     }
