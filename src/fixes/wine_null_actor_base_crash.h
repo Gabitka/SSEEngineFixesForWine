@@ -16,8 +16,9 @@
 //   36630→37791+0x8D:  mov ecx, [rax+0x38]              (null result in 37791)
 //
 // Fix: when PlayerCharacter has no parentCell, do not run the whole 36630
-// actor-processing helper. Instead, run only TESObjectREFR::InitItemImpl
-// (REL19507), which contains the legitimate Player kStillLoading clear, while
+// actor-processing helper. Restore only the exact vanilla Actor::InitItemImpl
+// pre-base race assignment, then run TESObjectREFR::InitItemImpl (REL19507),
+// which contains the legitimate Player kStillLoading clear, while
 // guarding the two observed pre-clear hazards inside that base lifecycle:
 // REL19507+0x59B -> REL14371+0x10 and REL19507+0x5F5 -> REL26457 ->
 // ActorValueOwner::GetActorValue -> ActorValueOwner::GetBaseActorValue/REL38464.
@@ -42,9 +43,31 @@ namespace Fixes::WineNullActorBaseCrash
         {
             auto* player = RE::PlayerCharacter::GetSingleton();
             if (player && !player->GetParentCell()) {
-                logger::warn(
-                    "V82_WINE_NULL_BASEINIT primary36630_base19507_only "
-                    "playerNoCell=true");
+                // V88: restore the exact pre-base prefix from vanilla
+                // Actor::InitItemImpl (AE 1.6.1170 REL37791):
+                //   [Actor+0x40] -> ActorBase
+                //   [ActorBase+0x158] -> race pointer
+                //   race pointer -> [Actor+0x1F8]
+                // then execute only the already-guarded TESObjectREFR base
+                // lifecycle and return before the known Actor post-base hazards.
+                const auto playerAddr = reinterpret_cast<std::uintptr_t>(player);
+                const auto actorBase =
+                    *reinterpret_cast<const std::uintptr_t*>(playerAddr + 0x40);
+                if (actorBase != 0) {
+                    const auto race =
+                        *reinterpret_cast<const std::uintptr_t*>(actorBase + 0x158);
+                    *reinterpret_cast<std::uintptr_t*>(playerAddr + 0x1F8) = race;
+                    logger::warn(
+                        "V88_WINE_NULL_BASEINIT "
+                        "primary36630_actorRacePreseed_base19507 "
+                        "playerNoCell=true actorBaseNonNull=true");
+                } else {
+                    logger::warn(
+                        "V88_WINE_NULL_BASEINIT "
+                        "primary36630_actorRacePreseed_base19507 "
+                        "playerNoCell=true actorBaseNonNull=false");
+                }
+
                 _base19507(player);
                 return;
             }
@@ -220,7 +243,7 @@ namespace Fixes::WineNullActorBaseCrash
 
         logger::info("installed Wine null actor base crash fix"sv);
         logger::info(
-            "V83_WINE_NULL_BASEINIT install primary36630=base19507_only "
+            "V88_WINE_NULL_BASEINIT install primary36630=actorRacePreseed_base19507 "
             "haskeywordSlot48Guard=true safety37791=true safety19507=false "
             "guard26457=true safety14371=true");
 #endif
