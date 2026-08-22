@@ -82,6 +82,49 @@ namespace Fixes::WineNullActorBaseCrash
         // REL38464). Returning 0.0f here makes the existing COMISS/JBE skip
         // only the conditional global-float update and continue to the
         // legitimate Player kStillLoading clear.
+        // V83: PlayerCharacter slot 0x48 / Actor::HasKeywordHelper guard.
+        //
+        // Exact V82 startup evidence proves that, for Player with no parentCell,
+        // Actor::HasKeywordHelper reaches:
+        //   nested = [Player+0x1F8]       (non-null)
+        //   interface = [nested+0x70]     (null)
+        //   call [interface+0x20]         -> access violation
+        //
+        // CommonLibSSE identifies Actor/TESObjectREFR virtual slot 0x48 as
+        // HasKeywordHelper(const BGSKeyword*) const. Preserve the original
+        // inherited Actor implementation for every unaffected Player call. Only for the exact
+        // Player/no-cell/null-interface state, return through the original
+        // TESObjectREFR slot 0x48, matching the vanilla base-result fallback.
+        using HasKeywordHelper_t = bool (*)(const RE::TESObjectREFR*, const RE::BGSKeyword*);
+        static inline REL::Relocation<HasKeywordHelper_t> _originalPlayerHasKeywordHelper;
+        static inline REL::Relocation<HasKeywordHelper_t> _baseTESObjectREFRHasKeywordHelper;
+
+        inline bool HookPlayerHasKeywordHelper(
+            const RE::TESObjectREFR* a_self,
+            const RE::BGSKeyword* a_keyword)
+        {
+            auto* player = RE::PlayerCharacter::GetSingleton();
+            if (player &&
+                a_self == static_cast<const RE::TESObjectREFR*>(player) &&
+                !player->GetParentCell()) {
+                const auto selfAddr = reinterpret_cast<std::uintptr_t>(a_self);
+                const auto nested = *reinterpret_cast<const std::uintptr_t*>(selfAddr + 0x1F8);
+                if (nested != 0) {
+                    const auto nestedInterface =
+                        *reinterpret_cast<const std::uintptr_t*>(nested + 0x70);
+                    if (nestedInterface == 0) {
+                        logger::warn(
+                            "V83_WINE_NULL_HASKEYWORD_INTERFACE_GUARD "
+                            "playerNoCell=true nestedNonNull=true interfaceNull=true "
+                            "fallback=TESObjectREFR_slot48");
+                        return _baseTESObjectREFRHasKeywordHelper(a_self, a_keyword);
+                    }
+                }
+            }
+
+            return _originalPlayerHasKeywordHelper(a_self, a_keyword);
+        }
+
         static inline REL::Relocation<float (*)(void*, float, bool, bool)> _original26457;
 
         inline float Hook26457(
@@ -143,6 +186,24 @@ namespace Fixes::WineNullActorBaseCrash
             "V6O_WRONG_AE_HOOK19507_DISABLED: skipping Hook19507 install; "
             "REL::ID(37791)+0x20 aliases Character::InitItem+0x20 on AE 1.6.1170");
 
+        // V83 narrow Player HasKeywordHelper guard on PlayerCharacter vtable.
+        //
+        // Actor inherits TESObjectREFR as its primary base, and CommonLibSSE
+        // identifies HasKeywordHelper as virtual slot 0x48 in both classes.
+        // Capture the untouched TESObjectREFR base implementation first, then
+        // replace only PlayerCharacter primary-vtable slot 0x48.
+        {
+            REL::Relocation<std::uintptr_t> baseVtable{ RE::TESObjectREFR::VTABLE[0] };
+            const auto baseAddr =
+                *reinterpret_cast<std::uintptr_t*>(
+                    baseVtable.address() + sizeof(void*) * 0x48);
+            detail::_baseTESObjectREFRHasKeywordHelper = baseAddr;
+
+            REL::Relocation<std::uintptr_t> playerVtable{ RE::PlayerCharacter::VTABLE[0] };
+            detail::_originalPlayerHasKeywordHelper =
+                playerVtable.write_vfunc(0x48, detail::HookPlayerHasKeywordHelper);
+        }
+
         // Narrow Player ActorValueOwner guard inside base REL19507.
         // CALL at REL19507+0x5F5 to REL26457.
         {
@@ -159,9 +220,9 @@ namespace Fixes::WineNullActorBaseCrash
 
         logger::info("installed Wine null actor base crash fix"sv);
         logger::info(
-            "V82_WINE_NULL_BASEINIT install primary36630=base19507_only "
-            "safety37791=true safety19507=false guard26457=true "
-            "safety14371=true");
+            "V83_WINE_NULL_BASEINIT install primary36630=base19507_only "
+            "haskeywordSlot48Guard=true safety37791=true safety19507=false "
+            "guard26457=true safety14371=true");
 #endif
     }
 }
