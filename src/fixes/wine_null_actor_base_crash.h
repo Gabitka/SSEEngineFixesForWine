@@ -39,6 +39,15 @@ namespace Fixes::WineNullActorBaseCrash
         static inline REL::Relocation<void (*)(void*, void*, void*, void*)> _original36630;
         static inline REL::Relocation<void (*)(void*)> _base19507{ REL::ID(19507) };
 
+#ifdef SKYRIM_AE
+        // V107: exact AE 1.6.1170 unconditional REL37791 post-slot109 step.
+        // V106 instruction-aware CFG proves every path after the save/load
+        // conditional block converges on REL::ID(38019) / RVA 0x6A2690.
+        // Do not assign an unproven semantic name to this function.
+        using V107Rel38019Fn = void (*)(RE::Actor*);
+        static inline REL::Relocation<V107Rel38019Fn> _v107Rel38019{ REL::ID(38019) };
+#endif
+
         inline void Hook36630(void* a1, void* a2, void* a3, void* a4)
         {
             auto* player = RE::PlayerCharacter::GetSingleton();
@@ -135,6 +144,58 @@ namespace Fixes::WineNullActorBaseCrash
                     movementControllerBefore == 0 &&
                         movementControllerAfter != 0);
                 spdlog::default_logger()->flush();
+
+#ifdef SKYRIM_AE
+                // V107_REL37791_POST_SLOT109_ID38019_RESTORE
+                //
+                // V106 whole-tail CFG proves that after vanilla slot0x109:
+                // - four remaining direct calls are conditional;
+                // - REL::ID(38019) / RVA 0x6A2690 is the only direct call
+                //   reached on every path before those later flag-conditional steps.
+                //
+                // ID38019 first checks Actor+0xF8/currentProcess and returns when
+                // absent/disabled. On a deeper active path it reads Actor+0x150.
+                // V100 has just restored that movement controller through slot0x109.
+                //
+                // Restore ONLY this one unconditional vanilla step.
+                const auto currentProcessRaw =
+                    *reinterpret_cast<const std::uintptr_t*>(
+                        playerAddrAfterBase + 0xF8);
+
+                logger::warn(
+                    "V107_REL37791_POST_SLOT109_ID38019_RESTORE "
+                    "phase=before playerNoCell=true "
+                    "currentProcessRaw=0x{:X} movementControllerRaw=0x{:X}",
+                    currentProcessRaw,
+                    movementControllerAfter);
+                spdlog::default_logger()->flush();
+
+                if (movementControllerAfter != 0) {
+                    _v107Rel38019(static_cast<RE::Actor*>(player));
+
+                    const auto movementControllerAfterId38019 =
+                        *reinterpret_cast<const std::uintptr_t*>(
+                            playerAddrAfterBase + 0x150);
+                    const auto currentProcessAfterId38019 =
+                        *reinterpret_cast<const std::uintptr_t*>(
+                            playerAddrAfterBase + 0xF8);
+
+                    logger::warn(
+                        "V107_REL37791_POST_SLOT109_ID38019_RESTORE "
+                        "phase=after playerNoCell=true "
+                        "currentProcessRaw=0x{:X} movementControllerRaw=0x{:X} "
+                        "controllerChanged={}",
+                        currentProcessAfterId38019,
+                        movementControllerAfterId38019,
+                        movementControllerAfterId38019 != movementControllerAfter);
+                    spdlog::default_logger()->flush();
+                } else {
+                    logger::error(
+                        "V107_REL37791_POST_SLOT109_ID38019_RESTORE "
+                        "phase=skip reason=movementControllerStillNull");
+                    spdlog::default_logger()->flush();
+                }
+#endif
 
                 return;
             }
