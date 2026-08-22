@@ -35,6 +35,7 @@ namespace Fixes::WineNullActorBaseCrash
         {
             auto* player = RE::PlayerCharacter::GetSingleton();
             if (player && !player->GetParentCell()) {
+                logger::warn("V81_WINE_NULL_MECHANISM_TRACE primary36630_skip playerNoCell=true");
                 logger::warn("Wine null parentcell fix: skipping 36630 "
                     "(PlayerCharacter has no cell)");
                 return;
@@ -49,6 +50,7 @@ namespace Fixes::WineNullActorBaseCrash
         {
             auto* player = RE::PlayerCharacter::GetSingleton();
             if (player && !player->GetParentCell()) {
+                logger::warn("V81_WINE_NULL_MECHANISM_TRACE safety37791_skip playerNoCell=true");
                 return;
             }
             _original37791(a1, a2, a3, a4);
@@ -72,6 +74,7 @@ namespace Fixes::WineNullActorBaseCrash
         inline std::uintptr_t Hook14371(void* a_this)
         {
             if (reinterpret_cast<std::uintptr_t>(a_this) < 0x10000) {
+                logger::warn("V81_WINE_NULL_MECHANISM_TRACE safety14371_lowptr=true");
                 return 0;
             }
             return _original14371(a_this);
@@ -112,6 +115,7 @@ namespace Fixes::WineNullActorBaseCrash
         }
 
         logger::info("installed Wine null actor base crash fix"sv);
+        logger::info("V81_WINE_NULL_MECHANISM_TRACE install primary36630=true safety37791=true safety19507=false safety14371=true semantics=V80");
 #endif
     }
 }
