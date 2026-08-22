@@ -12,6 +12,9 @@
 //
 // License: MIT (same as upstream SSE Engine Fixes)
 
+#include <atomic>
+#include <cstring>
+
 #include <spdlog/sinks/basic_file_sink.h>
 #include <spdlog/sinks/msvc_sink.h>
 #include <spdlog/spdlog.h>
@@ -34,6 +37,8 @@
 #include "warnings/warnings.h"
 
 std::chrono::high_resolution_clock::time_point start;
+
+static std::atomic_bool g_v96MainMenuHideQueued{ false };
 
 // V95_MENU_TRANSITION_OBSERVER
 // Behavior-neutral observer only: never opens/closes menus and never mutates UI.
@@ -71,6 +76,8 @@ public:
             if (mainMenuStillOpen) {
                 if (auto* queue = RE::UIMessageQueue::GetSingleton()) {
                     v96HideIssued = true;
+                    g_v96MainMenuHideQueued.store(
+                        true, std::memory_order_release);
                     queue->AddMessage(
                         RE::BSFixedString(RE::MainMenu::MENU_NAME),
                         RE::UI_MESSAGE_TYPE::kHide,
@@ -108,6 +115,221 @@ static void V95InstallMenuObserver()
     logger::info("V95_MENU_OBSERVER_INSTALL success=true");
     spdlog::default_logger()->flush();
 }
+
+
+// V97_PLAYER_MOVEMENT_CONTROLLER_NULL_GUARD
+//
+// V96 proved that forcing the stalled Main Menu transition allows New Game
+// to reach Loading Menu. The next observed failure is a native Player crash:
+//
+//   REL 37355 + 0x17: mov rcx, [Actor + 0x150]
+//   REL 37355 + 0x1E: mov rax, [rcx]       <-- AV when rcx == nullptr
+//
+// On AE 1.6.1170 Actor+0x150 is movementController.
+//
+// Static analysis also proved that the sole caller, REL 37350, immediately
+// invokes REL 37356 after REL 37355, and REL 37356 contains another
+// unguarded movementController dereference at +0x2DE/+0x2E5.
+//
+// Therefore V97 intercepts ONLY the two direct calls in REL 37350:
+//   REL37350 + 0xF0 -> REL37355
+//   REL37350 + 0xFB -> REL37356
+//
+// Normal behavior is untouched unless ALL are true:
+//   - actor is exactly PlayerCharacter
+//   - V96 actually queued the Main Menu hide
+//   - Player movementController is null
+//
+// This is intentionally NOT a generic VEH and does not enable Patches::Install().
+
+#ifdef SKYRIM_AE
+namespace
+{
+    using V97Rel37355Fn = void (*)(RE::Actor*);
+    using V97Rel37356Fn = void (*)(RE::Actor*, float);
+
+    static std::atomic<unsigned> g_v97Rel37355SkipCount{ 0 };
+    static std::atomic<unsigned> g_v97Rel37356SkipCount{ 0 };
+
+    bool V97ShouldSkipPlayerMovementControllerPath(RE::Actor* a_actor)
+    {
+        if (!a_actor) {
+            return false;
+        }
+
+        auto* player = RE::PlayerCharacter::GetSingleton();
+        if (!player || a_actor != player) {
+            return false;
+        }
+
+        if (!g_v96MainMenuHideQueued.load(std::memory_order_acquire)) {
+            return false;
+        }
+
+        const auto& runtime = a_actor->GetActorRuntimeData();
+        return !runtime.movementController;
+    }
+
+    void V97Rel37355Thunk(RE::Actor* a_actor)
+    {
+        if (V97ShouldSkipPlayerMovementControllerPath(a_actor)) {
+            const auto count =
+                g_v97Rel37355SkipCount.fetch_add(
+                    1, std::memory_order_relaxed) + 1;
+
+            logger::warn(
+                "V97_REL37355_SKIPPED count={} "
+                "actor=0x{:X} formID=0x{:08X} "
+                "v96HideQueued=true movementController=null",
+                count,
+                reinterpret_cast<std::uintptr_t>(a_actor),
+                a_actor ? a_actor->GetFormID() : 0);
+
+            spdlog::default_logger()->flush();
+            return;
+        }
+
+        static REL::Relocation<V97Rel37355Fn> original{
+            REL::ID(37355)
+        };
+        original(a_actor);
+    }
+
+    void V97Rel37356Thunk(RE::Actor* a_actor, float a_arg)
+    {
+        if (V97ShouldSkipPlayerMovementControllerPath(a_actor)) {
+            const auto count =
+                g_v97Rel37356SkipCount.fetch_add(
+                    1, std::memory_order_relaxed) + 1;
+
+            logger::warn(
+                "V97_REL37356_SKIPPED count={} "
+                "actor=0x{:X} formID=0x{:08X} "
+                "arg={} v96HideQueued=true movementController=null",
+                count,
+                reinterpret_cast<std::uintptr_t>(a_actor),
+                a_actor ? a_actor->GetFormID() : 0,
+                a_arg);
+
+            spdlog::default_logger()->flush();
+            return;
+        }
+
+        static REL::Relocation<V97Rel37356Fn> original{
+            REL::ID(37356)
+        };
+        original(a_actor, a_arg);
+    }
+
+    bool V97VerifyDirectCall(
+        std::uintptr_t a_site,
+        std::uintptr_t a_expectedTarget,
+        const char* a_name)
+    {
+        const auto* bytes =
+            reinterpret_cast<const std::uint8_t*>(a_site);
+
+        if (bytes[0] != 0xE8) {
+            logger::error(
+                "V97_INSTALL_FAIL site={} addr=0x{:X} "
+                "opcode=0x{:02X} expected=E8",
+                a_name, a_site, bytes[0]);
+            return false;
+        }
+
+        std::int32_t rel = 0;
+        std::memcpy(&rel, bytes + 1, sizeof(rel));
+
+        const auto actualTarget =
+            static_cast<std::uintptr_t>(
+                static_cast<std::intptr_t>(a_site + 5) +
+                static_cast<std::intptr_t>(rel));
+
+        if (actualTarget != a_expectedTarget) {
+            logger::error(
+                "V97_INSTALL_FAIL site={} addr=0x{:X} "
+                "actualTarget=0x{:X} expectedTarget=0x{:X}",
+                a_name,
+                a_site,
+                actualTarget,
+                a_expectedTarget);
+            return false;
+        }
+
+        return true;
+    }
+
+    void V97InstallPlayerMovementControllerNullGuard()
+    {
+        static bool installed = false;
+        if (installed) {
+            return;
+        }
+
+        REL::Relocation<std::uintptr_t> caller{
+            REL::ID(37350)
+        };
+        REL::Relocation<std::uintptr_t> rel37355{
+            REL::ID(37355)
+        };
+        REL::Relocation<std::uintptr_t> rel37356{
+            REL::ID(37356)
+        };
+
+        const auto site37355 = caller.address() + 0xF0;
+        const auto site37356 = caller.address() + 0xFB;
+
+        const bool site55OK =
+            V97VerifyDirectCall(
+                site37355,
+                rel37355.address(),
+                "REL37350+0xF0->REL37355");
+
+        const bool site56OK =
+            V97VerifyDirectCall(
+                site37356,
+                rel37356.address(),
+                "REL37350+0xFB->REL37356");
+
+        if (!site55OK || !site56OK) {
+            logger::error(
+                "V97_PLAYER_MOVEMENT_CONTROLLER_NULL_GUARD "
+                "installed=false reason=callsite_identity_mismatch");
+            spdlog::default_logger()->flush();
+            return;
+        }
+
+        auto& trampoline = SKSE::GetTrampoline();
+
+        trampoline.write_call<5>(
+            site37355,
+            V97Rel37355Thunk);
+
+        trampoline.write_call<5>(
+            site37356,
+            V97Rel37356Thunk);
+
+        installed = true;
+
+        logger::warn(
+            "V97_PLAYER_MOVEMENT_CONTROLLER_NULL_GUARD "
+            "installed=true "
+            "callerREL=37350 "
+            "site55=0x{:X} original55=0x{:X} "
+            "site56=0x{:X} original56=0x{:X}",
+            site37355,
+            rel37355.address(),
+            site37356,
+            rel37356.address());
+
+        spdlog::default_logger()->flush();
+    }
+}
+#else
+static void V97InstallPlayerMovementControllerNullGuard()
+{
+}
+#endif
 
 // V73_PLAYER14_VM_BIND_STATE
 // Diagnostic queries only. This function never calls BindObject/CreateObject,
@@ -291,6 +513,7 @@ void V79ObserverOnlyMessageHandler(SKSE::MessagingInterface::Message* a_msg)
     case SKSE::MessagingInterface::kDataLoaded:
         V74Player14VMLifecycleObserver::Install();
         V95InstallMenuObserver();
+        V97InstallPlayerMovementControllerNullGuard();
         V79LogPlayer14ObserverState("kDataLoaded");
         break;
 
