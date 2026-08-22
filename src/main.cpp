@@ -35,6 +35,52 @@
 
 std::chrono::high_resolution_clock::time_point start;
 
+// V95_MENU_TRANSITION_OBSERVER
+// Behavior-neutral observer only: never opens/closes menus and never mutates UI.
+class V95MenuTransitionObserver final : public RE::BSTEventSink<RE::MenuOpenCloseEvent>
+{
+public:
+    static V95MenuTransitionObserver* GetSingleton()
+    {
+        static V95MenuTransitionObserver singleton;
+        return std::addressof(singleton);
+    }
+
+    RE::BSEventNotifyControl ProcessEvent(
+        const RE::MenuOpenCloseEvent* a_event,
+        RE::BSTEventSource<RE::MenuOpenCloseEvent>*) override
+    {
+        if (!a_event) {
+            return RE::BSEventNotifyControl::kContinue;
+        }
+        logger::info("V95_MENU_EVENT name={} opening={}",
+            a_event->menuName.c_str() ? a_event->menuName.c_str() : "(null)",
+            a_event->opening);
+        spdlog::default_logger()->flush();
+        return RE::BSEventNotifyControl::kContinue;
+    }
+
+private:
+    V95MenuTransitionObserver() = default;
+};
+
+static bool g_v95MenuObserverInstalled = false;
+
+static void V95InstallMenuObserver()
+{
+    if (g_v95MenuObserverInstalled) return;
+    auto* ui = RE::UI::GetSingleton();
+    if (!ui) {
+        logger::warn("V95_MENU_OBSERVER_INSTALL ui=null");
+        spdlog::default_logger()->flush();
+        return;
+    }
+    ui->AddEventSink(V95MenuTransitionObserver::GetSingleton());
+    g_v95MenuObserverInstalled = true;
+    logger::info("V95_MENU_OBSERVER_INSTALL success=true");
+    spdlog::default_logger()->flush();
+}
+
 // V73_PLAYER14_VM_BIND_STATE
 // Diagnostic queries only. This function never calls BindObject/CreateObject,
 // MoveBoundObjects/ResetAllBoundObjects, never writes g_formCache, and never
@@ -216,6 +262,7 @@ void V79ObserverOnlyMessageHandler(SKSE::MessagingInterface::Message* a_msg)
     switch (a_msg->type) {
     case SKSE::MessagingInterface::kDataLoaded:
         V74Player14VMLifecycleObserver::Install();
+        V95InstallMenuObserver();
         V79LogPlayer14ObserverState("kDataLoaded");
         break;
 
@@ -242,6 +289,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* a_msg)
     case SKSE::MessagingInterface::kDataLoaded:
         {
             V74Player14VMLifecycleObserver::Install();
+            V95InstallMenuObserver();
 
             // v1.22.0: Stop loading monitor and log final pipeline state
             Patches::EditorIdCache::LoadingMonitor::Stop();
