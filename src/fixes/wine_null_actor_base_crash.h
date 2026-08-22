@@ -46,6 +46,21 @@ namespace Fixes::WineNullActorBaseCrash
         // Do not assign an unproven semantic name to this function.
         using V107Rel38019Fn = void (*)(RE::Actor*);
         static inline REL::Relocation<V107Rel38019Fn> _v107Rel38019{ REL::ID(38019) };
+
+        // V108: exact AE 1.6.1170 data relocations used only to observe
+        // the four conditional REL37791 tail predicates in one pass.
+        static inline REL::Relocation<std::uintptr_t> _v108SaveLoadGlobal{
+            REL::ID(403330)
+        };
+        static inline REL::Relocation<std::uintptr_t> _v108SpecialActorGlobal{
+            REL::ID(401069)
+        };
+        static inline REL::Relocation<std::uintptr_t> _v108ProcessDefaultDword{
+            REL::ID(400312)
+        };
+        static inline REL::Relocation<std::uintptr_t> _v108ProcessListsGlobal{
+            REL::ID(400315)
+        };
 #endif
 
         inline void Hook36630(void* a1, void* a2, void* a3, void* a4)
@@ -195,6 +210,97 @@ namespace Fixes::WineNullActorBaseCrash
                         "phase=skip reason=movementControllerStillNull");
                     spdlog::default_logger()->flush();
                 }
+
+                // V108_REL37791_CONDITIONAL_TAIL_PREDICATES
+                //
+                // Behavior-neutral observer for ALL remaining conditional pieces
+                // of vanilla AE 1.6.1170 REL37791 after ID38019.
+                const auto actorBaseForPredicates =
+                    *reinterpret_cast<const std::uintptr_t*>(
+                        playerAddrAfterBase + 0x40);
+                const auto actorFormFlags =
+                    *reinterpret_cast<const std::uint32_t*>(
+                        playerAddrAfterBase + 0x10);
+                const auto actorFlags28 =
+                    *reinterpret_cast<const std::uint32_t*>(
+                        playerAddrAfterBase + 0x28);
+
+                std::uint32_t actorBaseFlags38 = 0;
+                if (actorBaseForPredicates != 0) {
+                    actorBaseFlags38 =
+                        *reinterpret_cast<const std::uint32_t*>(
+                            actorBaseForPredicates + 0x38);
+                }
+
+                const auto saveLoadSingleton =
+                    *reinterpret_cast<const std::uintptr_t*>(
+                        _v108SaveLoadGlobal.address());
+
+                std::uint32_t saveLoadFlags340 = 0;
+                if (saveLoadSingleton != 0) {
+                    saveLoadFlags340 =
+                        *reinterpret_cast<const std::uint32_t*>(
+                            saveLoadSingleton + 0x340);
+                }
+
+                const auto specialActorRaw =
+                    *reinterpret_cast<const std::uintptr_t*>(
+                        _v108SpecialActorGlobal.address());
+                const auto processDefaultDword =
+                    *reinterpret_cast<const std::uint32_t*>(
+                        _v108ProcessDefaultDword.address());
+                const auto processListsRaw =
+                    *reinterpret_cast<const std::uintptr_t*>(
+                        _v108ProcessListsGlobal.address());
+
+                const bool saveLoadBit1 =
+                    ((saveLoadFlags340 >> 1) & 0x1u) != 0;
+                const bool playerMatchesSpecialActor =
+                    playerAddrAfterBase == specialActorRaw;
+                const bool actor28MaskNonZero =
+                    (actorFlags28 & 0x3FFu) != 0;
+
+                const bool wouldCall41433 =
+                    !saveLoadBit1 && !playerMatchesSpecialActor;
+                const bool wouldCall12325 =
+                    wouldCall41433 && actor28MaskNonZero;
+                const bool wouldCall24682 =
+                    ((actorBaseFlags38 >> 5) & 0x1u) != 0;
+                const bool wouldCall41343 =
+                    ((actorFormFlags >> 11) & 0x1u) != 0;
+                const bool wouldSetActor204Bit =
+                    ((actorBaseFlags38 >> 6) & 0x1u) != 0;
+
+                logger::warn(
+                    "V108_REL37791_CONDITIONAL_TAIL_PREDICATES "
+                    "player=0x{:X} actorBase=0x{:X} "
+                    "saveLoadSingleton=0x{:X} saveLoadFlags340=0x{:08X} "
+                    "saveLoadBit1={} specialActorRaw=0x{:X} "
+                    "playerMatchesSpecialActor={} actorFlags28=0x{:08X} "
+                    "actor28MaskNonZero={} actorBaseFlags38=0x{:08X} "
+                    "actorFormFlags=0x{:08X} processDefaultDword=0x{:08X} "
+                    "processListsRaw=0x{:X} wouldCall12325={} "
+                    "wouldCall41433={} wouldCall24682={} wouldCall41343={} "
+                    "wouldSetActor204Bit={}",
+                    playerAddrAfterBase,
+                    actorBaseForPredicates,
+                    saveLoadSingleton,
+                    saveLoadFlags340,
+                    saveLoadBit1,
+                    specialActorRaw,
+                    playerMatchesSpecialActor,
+                    actorFlags28,
+                    actor28MaskNonZero,
+                    actorBaseFlags38,
+                    actorFormFlags,
+                    processDefaultDword,
+                    processListsRaw,
+                    wouldCall12325,
+                    wouldCall41433,
+                    wouldCall24682,
+                    wouldCall41343,
+                    wouldSetActor204Bit);
+                spdlog::default_logger()->flush();
 #endif
 
                 return;
