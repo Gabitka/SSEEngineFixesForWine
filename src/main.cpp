@@ -166,8 +166,17 @@ namespace
             return false;
         }
 
-        const auto& runtime = a_actor->GetActorRuntimeData();
-        return !runtime.movementController;
+        // Pinned CommonLibSSE is pre-NG and has no GetActorRuntimeData().
+        // For AE >= 1.6.629, Actor runtime data shifts from +0xE0 to +0xE8;
+        // movementController is +0x68 inside that block => Actor+0x150.
+        // Read the exact pointer-sized slot used by the native code instead of
+        // the pinned header's SE-layout member at Actor+0x148.
+        std::uintptr_t movementControllerRaw = 0;
+        std::memcpy(
+            &movementControllerRaw,
+            reinterpret_cast<const std::uint8_t*>(a_actor) + 0x150,
+            sizeof(movementControllerRaw));
+        return movementControllerRaw == 0;
     }
 
     void V97Rel37355Thunk(RE::Actor* a_actor)
