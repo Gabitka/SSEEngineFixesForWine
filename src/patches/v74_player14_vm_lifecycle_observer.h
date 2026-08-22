@@ -29,7 +29,75 @@ namespace V74Player14VMLifecycleObserver
 
         inline std::atomic<std::uint64_t> g_sequence{ 0 };
         inline std::atomic<std::uint64_t> g_policySequence{ 0 };
+        inline std::atomic<std::uint64_t> g_v114RelaySequence{ 0 };
         inline bool g_installed = false;
+
+#ifdef SKYRIM_AE
+        // V114_PLAYER_RELAYEVENT
+        // Behavior-neutral exact-Player RelayEvent observer.
+        using V114RelayEvent_t = void (*)(
+            RE::SkyrimVM*,
+            RE::VMHandle,
+            RE::BSFixedString*,
+            RE::BSScript::IFunctionArguments*,
+            RE::SkyrimVM::ISendEventFilter*);
+
+        inline REL::Relocation<V114RelayEvent_t> g_v114RelayEventOriginal{
+            REL::ID(54033)
+        };
+
+        constexpr std::array<std::uintptr_t, 49> kV114RelayEventCallsiteRvas{
+            0x9C382F,
+            0x9C3B0E,
+            0x9C3C99,
+            0x9C3CE2,
+            0x9C3E75,
+            0x9C40F3,
+            0x9C433E,
+            0x9C440E,
+            0x9C44C3,
+            0x9C4707,
+            0x9C47A2,
+            0x9C497B,
+            0x9C4ACD,
+            0x9C4C7E,
+            0x9C4DDB,
+            0x9C4E6A,
+            0x9C5170,
+            0x9C520B,
+            0x9C53EC,
+            0x9C558E,
+            0x9C5740,
+            0x9C5890,
+            0x9C59EE,
+            0x9C5B4E,
+            0x9C5CC6,
+            0x9C5E61,
+            0x9C5EBA,
+            0x9C6083,
+            0x9C60D8,
+            0x9C612A,
+            0x9C633F,
+            0x9C66CA,
+            0x9C6F10,
+            0x9C7873,
+            0x9C7DFE,
+            0x9C847F,
+            0x9C84FC,
+            0x9C8588,
+            0x9C87A2,
+            0x9C8942,
+            0x9C8AE2,
+            0x9C8FC0,
+            0x9C9332,
+            0x9C94A2,
+            0x9C98B6,
+            0x9C9A1F,
+            0x9C9BC3,
+            0x9C9D23,
+            0x9D313E
+        };
+#endif
 
         using MoveBoundObjects_t = void (*)(RE::BSScript::IVirtualMachine*, RE::VMHandle, RE::VMHandle);
         using ResetAllBoundObjects_t = void (*)(RE::BSScript::IVirtualMachine*, RE::VMHandle);
@@ -348,6 +416,126 @@ namespace V74Player14VMLifecycleObserver
             g_releaseHandle(a_self, a_handle);
             if (hit) LogLifecycleEvent("ReleaseHandle", "exit", seq, caller, a_handle);
         }
+
+#ifdef SKYRIM_AE
+        inline bool V114VerifyDirectCall(
+            std::uintptr_t a_site,
+            std::uintptr_t a_expectedTarget)
+        {
+            const auto* bytes =
+                reinterpret_cast<const std::uint8_t*>(a_site);
+            if (bytes[0] != 0xE8) {
+                logger::error(
+                    "V114_PLAYER_RELAYEVENT_INSTALL verify=false "
+                    "site=0x{:X} opcode=0x{:02X} expected=E8",
+                    a_site, bytes[0]);
+                return false;
+            }
+
+            std::int32_t rel = 0;
+            std::memcpy(&rel, bytes + 1, sizeof(rel));
+            const auto actualTarget =
+                static_cast<std::uintptr_t>(
+                    static_cast<std::intptr_t>(a_site + 5) +
+                    static_cast<std::intptr_t>(rel));
+            if (actualTarget != a_expectedTarget) {
+                logger::error(
+                    "V114_PLAYER_RELAYEVENT_INSTALL verify=false "
+                    "site=0x{:X} actualTarget=0x{:X} expectedTarget=0x{:X}",
+                    a_site, actualTarget, a_expectedTarget);
+                return false;
+            }
+            return true;
+        }
+
+        inline void V114RelayEvent(
+            RE::SkyrimVM* a_self,
+            RE::VMHandle a_handle,
+            RE::BSFixedString* a_event,
+            RE::BSScript::IFunctionArguments* a_args,
+            RE::SkyrimVM::ISendEventFilter* a_optionalFilter)
+        {
+            const bool hit = IsObservedHandle(a_handle);
+            const auto seq =
+                hit ? g_v114RelaySequence.fetch_add(
+                          1, std::memory_order_relaxed) + 1
+                    : 0;
+
+            const auto returnAddress =
+                hit ? reinterpret_cast<std::uintptr_t>(_ReturnAddress()) : 0;
+            const auto base = hit ? REL::Module::get().base() : 0;
+            const auto returnRva =
+                hit && returnAddress >= base ? returnAddress - base : 0;
+            const auto callsiteRva =
+                returnRva >= 5 ? returnRva - 5 : 0;
+
+            const char* eventName =
+                a_event && a_event->c_str() ? a_event->c_str() : "(null)";
+
+            if (hit) {
+                logger::warn(
+                    "V114_PLAYER_RELAYEVENT seq={} phase=enter "
+                    "handle=0x{:X} event={} eventPtr=0x{:X} "
+                    "args=0x{:X} filter=0x{:X} "
+                    "callsiteRva=0x{:X} returnRva=0x{:X}",
+                    seq,
+                    static_cast<std::uint64_t>(a_handle),
+                    eventName,
+                    reinterpret_cast<std::uintptr_t>(a_event),
+                    reinterpret_cast<std::uintptr_t>(a_args),
+                    reinterpret_cast<std::uintptr_t>(a_optionalFilter),
+                    callsiteRva,
+                    returnRva);
+                spdlog::default_logger()->flush();
+            }
+
+            g_v114RelayEventOriginal(
+                a_self, a_handle, a_event, a_args, a_optionalFilter);
+
+            if (hit) {
+                logger::warn(
+                    "V114_PLAYER_RELAYEVENT seq={} phase=exit "
+                    "handle=0x{:X} event={} callsiteRva=0x{:X}",
+                    seq,
+                    static_cast<std::uint64_t>(a_handle),
+                    eventName,
+                    callsiteRva);
+                spdlog::default_logger()->flush();
+            }
+        }
+
+        inline bool V114InstallRelayEventObserver()
+        {
+            const auto base = REL::Module::get().base();
+            const auto target = g_v114RelayEventOriginal.address();
+
+            for (const auto rva : kV114RelayEventCallsiteRvas) {
+                if (!V114VerifyDirectCall(base + rva, target)) {
+                    logger::error(
+                        "V114_PLAYER_RELAYEVENT_INSTALL installed=false "
+                        "reason=callsite_identity_mismatch rva=0x{:X}",
+                        rva);
+                    spdlog::default_logger()->flush();
+                    return false;
+                }
+            }
+
+            auto& trampoline = SKSE::GetTrampoline();
+            for (const auto rva : kV114RelayEventCallsiteRvas) {
+                trampoline.write_call<5>(
+                    base + rva,
+                    V114RelayEvent);
+            }
+
+            logger::warn(
+                "V114_PLAYER_RELAYEVENT_INSTALL installed=true "
+                "directCallsites={} targetID=54033 observedHandle=0x{:X}",
+                kV114RelayEventCallsiteRvas.size(),
+                static_cast<std::uint64_t>(kObservedPlayerHandle));
+            spdlog::default_logger()->flush();
+            return true;
+        }
+#endif
     }
 
     inline bool Install()
@@ -429,6 +617,18 @@ namespace V74Player14VMLifecycleObserver
         *g_vmVptrSlot = g_vmShadow.data() + 1;
         *g_bindVptrSlot = g_bindShadow.data() + 1;
         *g_handleVptrSlot = g_handleShadow.data() + 1;
+
+#ifdef SKYRIM_AE
+        const bool v114RelayObserverInstalled =
+            V114InstallRelayEventObserver();
+        if (!v114RelayObserverInstalled) {
+            logger::error(
+                "V114_PLAYER_RELAYEVENT_INSTALL installed=false "
+                "V74_base_observer_remains_installed=true");
+            spdlog::default_logger()->flush();
+        }
+#endif
+
         g_installed = true;
 
         logger::info(
