@@ -29,6 +29,7 @@
 #include "patches/form_caching.h"
 #include "patches/v74_player14_vm_lifecycle_observer.h"
 #include "patches/v77_player14_form_lifecycle_observer.h"
+#include "patches/v98_player_movement_controller_create_observer.h"
 #include "patches/memory_manager.h"
 #include "patches/patches.h"
 #include "patches/save_added_sound_categories.h"
@@ -923,6 +924,12 @@ extern "C" __declspec(dllexport) bool SKSEAPI SKSEPlugin_Load(const SKSE::LoadIn
     // Install before ESM loading. Read-only PlayerCharacter vtable wrappers for
     // Load(slot06), Revert(slot12), InitItemImpl(slot13). No flag/VM/cache writes.
     V77Player14FormLifecycleObserver::Install();
+
+    // V98_PLAYER_MOVEMENT_CONTROLLER_CREATE_OBSERVER:
+    // AE-only, behavior-neutral PlayerCharacter vtable observer for
+    // CreateMovementController(slot 0x109). Logs Actor+0x150 before/after
+    // the unmodified original call; never creates or writes a controller.
+    V98PlayerMovementControllerCreateObserver::Install();
 
     // V79 observer-minimal: do not start EditorIdCache verification/loading monitor.
 
