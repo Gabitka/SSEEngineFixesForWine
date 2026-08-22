@@ -69,6 +69,73 @@ namespace Fixes::WineNullActorBaseCrash
                 }
 
                 _base19507(player);
+
+                // V100_RESTORE_PLAYER_CREATE_MOVEMENT_CONTROLLER
+                //
+                // AE 1.6.1170 static closure:
+                //   REL37791 / RVA 0x692560:
+                //     +0x00  preseed Actor+0x1F8 from ActorBase+0x158
+                //     +0x20  call TESObjectREFR::InitItemImpl / REL19507
+                //     +0x2B  call Player virtual slot 0x109
+                //
+                // V88 intentionally reproduced the preseed + guarded base REL19507
+                // and returned before unsafe post-base Actor work, but that also
+                // omitted the immediately-adjacent vanilla slot109 call.
+                //
+                // V97 later proved Player Actor+0x150 is null when REL37355/37356
+                // need it. V98 proved no Player slot109 dispatch occurred in the
+                // observed New Game window. Restore ONLY this one omitted vanilla
+                // lifecycle step, then still return before the known unsafe
+                // REL37791 post-base region.
+                const auto playerAddrAfterBase =
+                    reinterpret_cast<std::uintptr_t>(player);
+                const auto movementControllerBefore =
+                    *reinterpret_cast<const std::uintptr_t*>(
+                        playerAddrAfterBase + 0x150);
+                const auto playerVtable =
+                    *reinterpret_cast<const std::uintptr_t*>(playerAddrAfterBase);
+                const auto slot109Target =
+                    *reinterpret_cast<const std::uintptr_t*>(
+                        playerVtable + (sizeof(std::uintptr_t) * 0x109));
+
+                logger::warn(
+                    "V100_RESTORE_PLAYER_CREATE_MOVEMENT_CONTROLLER "
+                    "phase=before playerNoCell=true "
+                    "movementControllerRaw=0x{:X} "
+                    "vtable=0x{:X} slot109Target=0x{:X}",
+                    movementControllerBefore,
+                    playerVtable,
+                    slot109Target);
+                spdlog::default_logger()->flush();
+
+                if (slot109Target != 0) {
+                    using CreateMovementControllerFn =
+                        void (*)(RE::PlayerCharacter*);
+                    reinterpret_cast<CreateMovementControllerFn>(
+                        slot109Target)(player);
+                } else {
+                    logger::error(
+                        "V100_RESTORE_PLAYER_CREATE_MOVEMENT_CONTROLLER "
+                        "phase=call slot109Target=null");
+                    spdlog::default_logger()->flush();
+                }
+
+                const auto movementControllerAfter =
+                    *reinterpret_cast<const std::uintptr_t*>(
+                        playerAddrAfterBase + 0x150);
+
+                logger::warn(
+                    "V100_RESTORE_PLAYER_CREATE_MOVEMENT_CONTROLLER "
+                    "phase=after playerNoCell=true "
+                    "beforeRaw=0x{:X} afterRaw=0x{:X} "
+                    "changed={} becameNonNull={}",
+                    movementControllerBefore,
+                    movementControllerAfter,
+                    movementControllerBefore != movementControllerAfter,
+                    movementControllerBefore == 0 &&
+                        movementControllerAfter != 0);
+                spdlog::default_logger()->flush();
+
                 return;
             }
             _original36630(a1, a2, a3, a4);
