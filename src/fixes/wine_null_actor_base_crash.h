@@ -61,6 +61,21 @@ namespace Fixes::WineNullActorBaseCrash
         static inline REL::Relocation<std::uintptr_t> _v108ProcessListsGlobal{
             REL::ID(400315)
         };
+
+        // V110: restore only the one conditional REL37791 action whose exact
+        // vanilla predicate was observed true in V108.
+        //
+        // ID24682 / RVA 0x3B7E90:
+        //   write-lock global registry
+        //   -> read Actor+0x40 ActorBase via ID37683
+        //   -> insert/update global container via ID24834
+        //   -> unlock
+        //
+        // V109/V109B found no parentCell/currentProcess/controller dependency.
+        using V110Rel24682Fn = void (*)(RE::Actor*);
+        static inline REL::Relocation<V110Rel24682Fn> _v110Rel24682{
+            REL::ID(24682)
+        };
 #endif
 
         inline void Hook36630(void* a1, void* a2, void* a3, void* a4)
@@ -301,6 +316,43 @@ namespace Fixes::WineNullActorBaseCrash
                     wouldCall41343,
                     wouldSetActor204Bit);
                 spdlog::default_logger()->flush();
+
+                // V110_REL37791_ID24682_RESTORE
+                //
+                // Restore ONLY the exact conditional vanilla call whose predicate
+                // V108 observed true for the Player startup state:
+                //   ActorBase+0x38 bit5 == 1.
+                //
+                // Do not call the other omitted conditional pieces because
+                // V108 observed all of their predicates false.
+                if (wouldCall24682 && actorBaseForPredicates != 0) {
+                    logger::warn(
+                        "V110_REL37791_ID24682_RESTORE "
+                        "phase=before actorBase=0x{:X} actorBaseFlags38=0x{:08X}",
+                        actorBaseForPredicates,
+                        actorBaseFlags38);
+                    spdlog::default_logger()->flush();
+
+                    _v110Rel24682(static_cast<RE::Actor*>(player));
+
+                    const auto actorBaseAfter24682 =
+                        *reinterpret_cast<const std::uintptr_t*>(
+                            playerAddrAfterBase + 0x40);
+
+                    logger::warn(
+                        "V110_REL37791_ID24682_RESTORE "
+                        "phase=after actorBase=0x{:X} actorBaseChanged={}",
+                        actorBaseAfter24682,
+                        actorBaseAfter24682 != actorBaseForPredicates);
+                    spdlog::default_logger()->flush();
+                } else {
+                    logger::warn(
+                        "V110_REL37791_ID24682_RESTORE "
+                        "phase=skip wouldCall24682={} actorBase=0x{:X}",
+                        wouldCall24682,
+                        actorBaseForPredicates);
+                    spdlog::default_logger()->flush();
+                }
 #endif
 
                 return;
