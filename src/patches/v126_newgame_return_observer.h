@@ -60,6 +60,24 @@ namespace V126NewGameReturnObserver
                 return;
             }
 
+            // V128: runtime controls for the exact same lookup target.
+            // If these known forms resolve while MQ101 remains null, the lookup
+            // function itself is alive and the problem is specific to MQ101.
+            const auto logKnownForm = [](const char* a_name, std::uint32_t a_formId) {
+                const auto controlResult = g_originalTarget(a_formId);
+                logger::warn(
+                    "V128_KNOWN_FORM_LOOKUP name={} formID=0x{:08X} "
+                    "rax=0x{:X} raxNonNull={} lookupOnly=true",
+                    a_name ? a_name : "(null)",
+                    a_formId,
+                    controlResult,
+                    controlResult != 0);
+            };
+
+            logKnownForm("PlayerRef", 0x00000014);
+            logKnownForm("PlayerBase", 0x00000007);
+            logKnownForm("Gold001", 0x0000003B);
+
             const auto result =
                 g_originalTarget(kMq101FormId);
 
