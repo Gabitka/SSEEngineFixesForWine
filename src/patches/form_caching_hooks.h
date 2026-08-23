@@ -4326,6 +4326,19 @@ namespace Patches::FormCaching
                             g_disabledNames.insert(std::move(name));
                         }
                     }
+                    // V131_STARLESS_PLUGINS_TXT:
+                    // Some Wine/CrossOver launchers emit Plugins.txt as a plain
+                    // enabled-plugin list with no leading '*'.  The old parser
+                    // interpreted every such entry as disabled, leaving the
+                    // narrow loader with zero newly compilable plugins.
+                    if (g_enabledNames.empty() && !g_disabledNames.empty()) {
+                        logger::warn(
+                            "V131_STARLESS_PLUGINS_TXT detected: no starred entries; "
+                            "treating {} plain entries as enabled",
+                            g_disabledNames.size());
+                        g_enabledNames.swap(g_disabledNames);
+                    }
+
                     g_pluginsTxtParsed.store(true, std::memory_order_release);
                 }
             }
