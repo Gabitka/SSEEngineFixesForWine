@@ -303,12 +303,12 @@ namespace Patches::FormCaching
                         FALSE,
                         0)) {
                     logger::warn(
-                        "V134_PASS2_RIP_WATCHDOG armed pass={} tid={} interval=10s samples=3",
+                        "V135_PASS2_STACK_MODULE armed pass={} tid={} interval=2s samples=20",
                         pass,
                         watchdogTid);
                     std::thread([watchdogDone, watchdogThreadHandle, watchdogImageBase, pass]() {
-                        for (int sample = 1; sample <= 3; ++sample) {
-                            Sleep(10000);
+                        for (int sample = 1; sample <= 20; ++sample) {
+                            Sleep(2000);
                             if (watchdogDone->load(std::memory_order_acquire)) {
                                 break;
                             }
@@ -320,9 +320,34 @@ namespace Patches::FormCaching
                             }
 
                             CONTEXT ctx{};
-                            ctx.ContextFlags = CONTEXT_CONTROL;
+                            ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
                             const BOOL gotContext = GetThreadContext(watchdogThreadHandle, &ctx);
                             const DWORD contextError = gotContext ? ERROR_SUCCESS : GetLastError();
+
+                            std::uintptr_t stackWords[96]{};
+                            SIZE_T stackBytesRead = 0;
+                            BOOL readStack = FALSE;
+                            if (gotContext && suspended) {
+                                readStack = ReadProcessMemory(
+                                    GetCurrentProcess(),
+                                    reinterpret_cast<LPCVOID>(static_cast<std::uintptr_t>(ctx.Rsp)),
+                                    stackWords,
+                                    sizeof(stackWords),
+                                    &stackBytesRead);
+                            }
+
+                            HMODULE ripModule = nullptr;
+                            char ripModulePath[MAX_PATH]{};
+                            std::uintptr_t ripModuleBase = 0;
+                            if (gotContext &&
+                                GetModuleHandleExA(
+                                    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                        GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                    reinterpret_cast<LPCSTR>(static_cast<std::uintptr_t>(ctx.Rip)),
+                                    &ripModule)) {
+                                ripModuleBase = reinterpret_cast<std::uintptr_t>(ripModule);
+                                GetModuleFileNameA(ripModule, ripModulePath, MAX_PATH);
+                            }
 
                             if (suspended) {
                                 ResumeThread(watchdogThreadHandle);
@@ -331,26 +356,48 @@ namespace Patches::FormCaching
                             if (gotContext) {
                                 const auto rip = static_cast<std::uintptr_t>(ctx.Rip);
                                 const auto rsp = static_cast<std::uintptr_t>(ctx.Rsp);
-                                if (rip >= watchdogImageBase && rip < watchdogImageBase + 0x4000000) {
-                                    logger::critical(
-                                        "V134_PASS2_RIP_WATCHDOG sample={} pass={} RIP=+0x{:X} RSP=0x{:X} suspended={}",
-                                        sample,
-                                        pass,
-                                        rip - watchdogImageBase,
-                                        rsp,
-                                        suspended);
-                                } else {
-                                    logger::critical(
-                                        "V134_PASS2_RIP_WATCHDOG sample={} pass={} RIP=0x{:X} RSP=0x{:X} suspended={}",
-                                        sample,
-                                        pass,
-                                        rip,
-                                        rsp,
-                                        suspended);
+                                logger::critical(
+                                    "V135_PASS2_STACK_MODULE sample={} pass={} RIP=0x{:X} module={} moduleOff=0x{:X} RSP=0x{:X} RBP=0x{:X}",
+                                    sample,
+                                    pass,
+                                    rip,
+                                    ripModulePath[0] ? ripModulePath : "<unresolved>",
+                                    ripModuleBase ? rip - ripModuleBase : 0,
+                                    rsp,
+                                    static_cast<std::uintptr_t>(ctx.Rbp));
+                                logger::critical(
+                                    "V135_PASS2_REGS sample={} RCX=0x{:X} RDX=0x{:X} R8=0x{:X} R9=0x{:X}",
+                                    sample,
+                                    static_cast<std::uintptr_t>(ctx.Rcx),
+                                    static_cast<std::uintptr_t>(ctx.Rdx),
+                                    static_cast<std::uintptr_t>(ctx.R8),
+                                    static_cast<std::uintptr_t>(ctx.R9));
+
+                                int emitted = 0;
+                                if (readStack && stackBytesRead >= sizeof(std::uintptr_t)) {
+                                    const auto wordsRead = stackBytesRead / sizeof(std::uintptr_t);
+                                    for (SIZE_T i = 0; i < wordsRead && emitted < 12; ++i) {
+                                        const auto value = stackWords[i];
+                                        if (value >= watchdogImageBase &&
+                                            value < watchdogImageBase + 0x4000000) {
+                                            logger::critical(
+                                                "V135_PASS2_STACK_CANDIDATE sample={} slot={} value=+0x{:X}",
+                                                sample,
+                                                i,
+                                                value - watchdogImageBase);
+                                            ++emitted;
+                                        }
+                                    }
                                 }
+                                logger::warn(
+                                    "V135_PASS2_STACK_READ sample={} ok={} bytes={} skyrimCandidates={}",
+                                    sample,
+                                    readStack == TRUE,
+                                    stackBytesRead,
+                                    emitted);
                             } else {
                                 logger::critical(
-                                    "V134_PASS2_RIP_WATCHDOG sample={} pass={} GetThreadContext=false err={} suspended={}",
+                                    "V135_PASS2_STACK_MODULE sample={} pass={} GetThreadContext=false err={} suspended={}",
                                     sample,
                                     pass,
                                     contextError,
