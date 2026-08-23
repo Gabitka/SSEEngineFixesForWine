@@ -33,6 +33,7 @@ namespace V126NewGameReturnObserver
         constexpr std::uintptr_t kExpectedReturnRva = 0x9426DE;
         constexpr std::uintptr_t kObservedByteOffset = 0x1A;
         constexpr std::uint8_t kExpectedObservedByte = 0x4D;
+        constexpr std::uint32_t kMq101FormId = 0x0003372B;
 
         // Immediately before the original call:
         //
@@ -46,6 +47,49 @@ namespace V126NewGameReturnObserver
         inline OriginalTarget_t g_originalTarget = nullptr;
         inline std::atomic<std::uint64_t> g_sequence{ 0 };
         inline bool g_installed = false;
+
+        inline void LogMq101LookupSnapshotImpl(const char* a_boundary)
+        {
+            if (!g_originalTarget) {
+                logger::warn(
+                    "V127_MQ101_LOOKUP boundary={} formID=0x{:08X} "
+                    "targetReady=false lookupOnly=true",
+                    a_boundary ? a_boundary : "(null)",
+                    kMq101FormId);
+                spdlog::default_logger()->flush();
+                return;
+            }
+
+            const auto result =
+                g_originalTarget(kMq101FormId);
+
+            bool byte1ARead = false;
+            std::uint8_t byte1A = 0;
+
+            if (result != 0) {
+                std::memcpy(
+                    &byte1A,
+                    reinterpret_cast<const void*>(
+                        result + kObservedByteOffset),
+                    sizeof(byte1A));
+                byte1ARead = true;
+            }
+
+            logger::warn(
+                "V127_MQ101_LOOKUP boundary={} formID=0x{:08X} "
+                "targetReady=true rax=0x{:X} raxNonNull={} "
+                "byte1ARead={} byte1A=0x{:02X} byte1AEquals4D={} "
+                "lookupOnly=true",
+                a_boundary ? a_boundary : "(null)",
+                kMq101FormId,
+                result,
+                result != 0,
+                byte1ARead,
+                static_cast<unsigned>(byte1A),
+                byte1ARead && byte1A == kExpectedObservedByte);
+
+            spdlog::default_logger()->flush();
+        }
 
         inline bool DecodeDirectCall(
             std::uintptr_t a_site,
@@ -162,6 +206,15 @@ namespace V126NewGameReturnObserver
         }
     }
 
+    inline void LogMq101LookupSnapshot(const char* a_boundary)
+    {
+#ifdef SKYRIM_AE
+        detail::LogMq101LookupSnapshotImpl(a_boundary);
+#else
+        (void)a_boundary;
+#endif
+    }
+
     inline bool Install()
     {
 #ifdef SKYRIM_AE
@@ -265,6 +318,10 @@ namespace V126NewGameReturnObserver
             expectedTarget);
 
         spdlog::default_logger()->flush();
+
+        // V127: one read-only control lookup at the kDataLoaded install boundary.
+        LogMq101LookupSnapshotImpl("kDataLoaded-post-install");
+
         return true;
 #else
         logger::info(

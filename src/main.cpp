@@ -65,6 +65,11 @@ public:
             a_event->menuName.c_str() ? a_event->menuName.c_str() : "(null)",
             a_event->opening);
 
+        // V127: behavior-neutral control lookup before any New Game action.
+        if (a_event->opening && a_event->menuName == RE::MainMenu::MENU_NAME) {
+            V126NewGameReturnObserver::LogMq101LookupSnapshot("main-menu-open");
+        }
+
         // V96: V95 proved HUD can open while Main Menu remains open.
         // Queue one normal engine kHide message only in that exact state.
         static bool v96HideIssued = false;
