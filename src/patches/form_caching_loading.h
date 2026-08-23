@@ -271,9 +271,20 @@ namespace Patches::FormCaching
 
                 logger::info("=== Multi-pass loading: pass {} ({} files still skipped) ===", pass, skippedCount);
 
-                // Re-compile skipped files (ManuallyCompileFiles is idempotent —
-                // only processes files with compileIndex=0xFF)
-                ManuallyCompileFiles();
+                // Do NOT call ManuallyCompileFiles here.
+                //
+                // ForceLoadAllForms already documented why pre-assigning
+                // TESFile::compileIndex before AE 13753 is unsafe: AE 13753 /
+                // TESForm::AddCompileIndex can then spin forever because its
+                // internal file iterator cannot advance. V141 confirmed pass 2
+                // was doing exactly that on one form:
+                //   NPC_ Form '' (010A2C8E)
+                // at hundreds of millions of iterations.
+                //
+                // Files still skipped after pass 1 already retain the sentinel
+                // compileIndex=0xFF. Let AE 13753 own compilation on the retry,
+                // exactly as on the clean first pass, instead of pre-seeding the
+                // state that causes the loop.
 
                 // Ensure loading state
                 tdh->loadingFiles = true;
