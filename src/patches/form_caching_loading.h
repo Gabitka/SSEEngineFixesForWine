@@ -9,54 +9,6 @@ namespace Patches::FormCaching
 {
     namespace detail
     {
-        using V141VsprintfSFn = int (*)(
-            std::uint64_t,
-            char*,
-            std::size_t,
-            const char*,
-            void*,
-            void*);
-
-        inline V141VsprintfSFn g_v141OrigVsprintfS = nullptr;
-        inline std::uintptr_t g_v141ImageBase = 0;
-        inline std::atomic<std::uint64_t> g_v141FormFormatCount{ 0 };
-
-        inline int V141VsprintfSHook(
-            std::uint64_t a_options,
-            char* a_buffer,
-            std::size_t a_bufferCount,
-            const char* a_format,
-            void* a_locale,
-            void* a_argList)
-        {
-            const auto orig = g_v141OrigVsprintfS;
-            if (!orig) {
-                return -1;
-            }
-
-            const int rc =
-                orig(a_options, a_buffer, a_bufferCount, a_format, a_locale, a_argList);
-
-            if (g_forceLoadInProgress.load(std::memory_order_acquire) &&
-                g_v141ImageBase != 0 &&
-                reinterpret_cast<std::uintptr_t>(a_format) ==
-                    g_v141ImageBase + static_cast<std::uintptr_t>(0x1780E90)) {
-                const auto n =
-                    g_v141FormFormatCount.fetch_add(1, std::memory_order_relaxed) + 1;
-                if (n <= 64 || (n % 100000) == 0) {
-                    logger::critical(
-                        "V141_PASS2_FORM_FORMAT n={} tid={} rc={} cap={} text={}",
-                        n,
-                        GetCurrentThreadId(),
-                        rc,
-                        a_bufferCount,
-                        (rc >= 0 && a_buffer) ? a_buffer : "<format-error>");
-                }
-            }
-
-            return rc;
-        }
-
         inline void ForceLoadAllForms()
         {
 #ifdef SKYRIM_AE
@@ -342,46 +294,6 @@ namespace Patches::FormCaching
                 HANDLE watchdogThreadHandle = nullptr;
                 const DWORD watchdogTid = GetCurrentThreadId();
                 const auto watchdogImageBase = REL::Module::get().base();
-
-                // V141: trace the exact "%s Form '%s' (%08X)" formatter that
-                // dominates the stalled pass-2 samples. Patch only its CRT IAT
-                // entry and gate logging on this exact format string + pass state.
-                if (!g_v141OrigVsprintfS) {
-                    g_v141ImageBase = watchdogImageBase;
-                    auto* const v141IatSlot =
-                        reinterpret_cast<std::uintptr_t*>(
-                            watchdogImageBase +
-                            static_cast<std::uintptr_t>(0x174FF88));
-                    DWORD v141OldProtect = 0;
-                    if (VirtualProtect(
-                            v141IatSlot,
-                            sizeof(*v141IatSlot),
-                            PAGE_READWRITE,
-                            &v141OldProtect)) {
-                        g_v141OrigVsprintfS =
-                            reinterpret_cast<V141VsprintfSFn>(*v141IatSlot);
-                        *v141IatSlot =
-                            reinterpret_cast<std::uintptr_t>(&V141VsprintfSHook);
-                        DWORD v141IgnoredProtect = 0;
-                        VirtualProtect(
-                            v141IatSlot,
-                            sizeof(*v141IatSlot),
-                            v141OldProtect,
-                            &v141IgnoredProtect);
-                        FlushInstructionCache(
-                            GetCurrentProcess(),
-                            v141IatSlot,
-                            sizeof(*v141IatSlot));
-                        logger::warn(
-                            "V141_PASS2_FORM_FORMAT hook installed iat=+0x174FF88 fmt=+0x1780E90 orig=0x{:X}",
-                            reinterpret_cast<std::uintptr_t>(g_v141OrigVsprintfS));
-                    } else {
-                        logger::error(
-                            "V141_PASSS2_FORM_FORMAT VirtualProtect failed err={}",
-                            GetLastError());
-                    }
-                }
-
                 if (DuplicateHandle(
                         GetCurrentProcess(),
                         GetCurrentThread(),
