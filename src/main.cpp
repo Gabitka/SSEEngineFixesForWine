@@ -29,6 +29,7 @@
 #include "patches/form_caching.h"
 #include "patches/v74_player14_vm_lifecycle_observer.h"
 #include "patches/v117_skse_newgame_boundary_observer.h"
+#include "patches/v126_newgame_return_observer.h"
 #include "patches/v77_player14_form_lifecycle_observer.h"
 #include "patches/v98_player_movement_controller_create_observer.h"
 #include "patches/memory_manager.h"
@@ -524,6 +525,7 @@ void V79ObserverOnlyMessageHandler(SKSE::MessagingInterface::Message* a_msg)
     case SKSE::MessagingInterface::kDataLoaded:
         V74Player14VMLifecycleObserver::Install();
         V117SkseNewGameBoundaryObserver::Install();
+        V126NewGameReturnObserver::Install();
         V95InstallMenuObserver();
         V97InstallPlayerMovementControllerNullGuard();
         V79LogPlayer14ObserverState("kDataLoaded");
@@ -553,6 +555,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* a_msg)
         {
             V74Player14VMLifecycleObserver::Install();
             V117SkseNewGameBoundaryObserver::Install();
+            V126NewGameReturnObserver::Install();
             V95InstallMenuObserver();
 
             // v1.22.0: Stop loading monitor and log final pipeline state
