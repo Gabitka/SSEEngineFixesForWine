@@ -419,6 +419,35 @@ namespace Patches::FormCaching
                                 logRegMemoryV137("R8", static_cast<std::uintptr_t>(ctx.R8));
                                 logRegMemoryV137("R9", static_cast<std::uintptr_t>(ctx.R9));
 
+                                // V139_PASS2_LOCK_STATE: sample the exact global lock object
+                                // observed at SkyrimSE.exe+0x20FC018 while pass 2 is stalled.
+                                // The lock routine at +0xCC90C0 treats dword[0] as owner TID
+                                // and dword[1] as its recursion/wait state, so capture both
+                                // independently of whichever register happens to hold it.
+                                {
+                                    const auto lockPtr =
+                                        watchdogImageBase + static_cast<std::uintptr_t>(0x20FC018);
+                                    std::uint32_t lockWords[4]{};
+                                    SIZE_T lockBytesRead = 0;
+                                    const BOOL lockOk = ReadProcessMemory(
+                                        GetCurrentProcess(),
+                                        reinterpret_cast<LPCVOID>(lockPtr),
+                                        lockWords,
+                                        sizeof(lockWords),
+                                        &lockBytesRead);
+                                    logger::critical(
+                                        "V139_PASS2_LOCK_STATE sample={} targetTid={} lock=+0x20FC018 ptr=0x{:X} ok={} bytes={} ownerTid={} state=0x{:08X} d2=0x{:08X} d3=0x{:08X}",
+                                        sample,
+                                        watchdogTid,
+                                        lockPtr,
+                                        lockOk == TRUE,
+                                        lockBytesRead,
+                                        lockWords[0],
+                                        lockWords[1],
+                                        lockWords[2],
+                                        lockWords[3]);
+                                }
+
                                 int emitted = 0;
                                 if (readStack && stackBytesRead >= sizeof(std::uintptr_t)) {
                                     const auto wordsRead = stackBytesRead / sizeof(std::uintptr_t);
