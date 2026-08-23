@@ -37,6 +37,62 @@
 
 namespace Patches::FormCaching
 {
+    // V132_MAGIC_STATIC_LOADING_PREREQUISITE:
+    // Restore only the known Wine/MSVC magic-static deadlock workaround from
+    // the historical magic-static diagnostic. Do NOT install FormCaching map
+    // hooks, grow hooks, cache-authoritative behavior, or any other patch.
+    inline void InstallMagicStaticLoadingPrerequisite()
+    {
+#ifdef SKYRIM_AE
+        const auto imgBase = REL::Module::get().base();
+
+        auto* jgSite = reinterpret_cast<std::uint8_t*>(imgBase + 0xCEE160);
+        if (jgSite[0] == 0x7F && jgSite[1] == 0x0D) {
+            DWORD oldProt = 0;
+            if (VirtualProtect(jgSite, 2, PAGE_EXECUTE_READWRITE, &oldProt)) {
+                jgSite[0] = 0x90;
+                jgSite[1] = 0x90;
+                FlushInstructionCache(GetCurrentProcess(), jgSite, 2);
+                DWORD ignored = 0;
+                VirtualProtect(jgSite, 2, oldProt, &ignored);
+                logger::warn("V132_MAGIC_STATIC_LOADING_PREREQUISITE patched +0xCEE160 7F0D -> 9090");
+            }
+        } else {
+            logger::error(
+                "V132_MAGIC_STATIC_LOADING_PREREQUISITE byte mismatch at +0xCEE160: {:02X} {:02X}",
+                jgSite[0], jgSite[1]);
+            return;
+        }
+
+        auto* staticObj = reinterpret_cast<std::uint8_t*>(imgBase + 0x31D7DD0);
+        DWORD oldObjProt = 0;
+        if (VirtualProtect(staticObj, 0x80000, PAGE_READWRITE, &oldObjProt)) {
+            std::memset(staticObj, 0, 0x80000);
+            DWORD ignored = 0;
+            VirtualProtect(staticObj, 0x80000, oldObjProt, &ignored);
+        } else {
+            logger::error("V132_MAGIC_STATIC_LOADING_PREREQUISITE failed VirtualProtect(staticObj)");
+            return;
+        }
+
+        auto* guard = reinterpret_cast<std::int32_t*>(imgBase + 0x3257ED8);
+        DWORD oldGuardProt = 0;
+        if (VirtualProtect(guard, sizeof(*guard), PAGE_READWRITE, &oldGuardProt)) {
+            *guard = 1;
+            DWORD ignored = 0;
+            VirtualProtect(guard, sizeof(*guard), oldGuardProt, &ignored);
+        } else {
+            logger::error("V132_MAGIC_STATIC_LOADING_PREREQUISITE failed VirtualProtect(guard)");
+            return;
+        }
+
+        logger::warn(
+            "V132_MAGIC_STATIC_LOADING_PREREQUISITE ready=true jg=+0xCEE160 static=+0x31D7DD0 guard=+0x3257ED8");
+#else
+        logger::info("V132_MAGIC_STATIC_LOADING_PREREQUISITE skipped on non-AE build");
+#endif
+    }
+
     inline void Install()
     {
         detail::InitPaths();

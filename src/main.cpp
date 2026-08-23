@@ -924,6 +924,10 @@ extern "C" __declspec(dllexport) bool SKSEAPI SKSEPlugin_Load(const SKSE::LoadIn
 
     Settings::Load();
 
+    // V132: restore only the known magic-static loading prerequisite.
+    // Full FormCaching remains disabled in this narrow loader experiment.
+    Patches::FormCaching::InstallMagicStaticLoadingPrerequisite();
+
     if (Settings::General::bVerboseLogging.GetValue()) {
         spdlog::set_level(spdlog::level::trace);
         spdlog::flush_on(spdlog::level::trace);
