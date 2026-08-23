@@ -11,7 +11,7 @@ namespace Patches::FormCaching
     {
         inline void ForceLoadAllForms()
         {
-	logger::warning("V144_CONTROL_SKIP_FORCELOAD_ALL_FORMS active=true");
+	logger::info("V144_CONTROL_SKIP_FORCELOAD_ALL_FORMS active=true");
 	return;
 
 #ifdef SKYRIM_AE
