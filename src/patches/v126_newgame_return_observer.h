@@ -82,7 +82,8 @@ namespace V126NewGameReturnObserver
             // without changing cache/loading state and without performing an
             // additional native lookup. This distinguishes "MQ101 absent from
             // the map" from "MQ101 present but GetFormByNumericId rejects it".
-            const auto* allForms = RE::TESForm::GetAllForms();
+            const auto allFormsAccess = RE::TESForm::GetAllForms();
+            const auto* allForms = allFormsAccess.first;
             std::uintptr_t rawMapForm = 0;
             std::size_t rawMapSize = 0;
             bool rawMapFound = false;
