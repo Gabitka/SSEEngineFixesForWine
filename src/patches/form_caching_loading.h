@@ -336,6 +336,24 @@ namespace Patches::FormCaching
                                     &stackBytesRead);
                             }
 
+                            // V140_PASS2_LOCK_SUSPENDED: capture the exact global
+                            // lock object while the sampled target thread is still
+                            // suspended, so the lock state is synchronized with ctx.
+                            std::uintptr_t v140LockPtr = 0;
+                            std::uint32_t v140LockWords[4]{};
+                            SIZE_T v140LockBytesRead = 0;
+                            BOOL v140LockOk = FALSE;
+                            if (gotContext && suspended && watchdogImageBase != 0) {
+                                v140LockPtr =
+                                    watchdogImageBase + static_cast<std::uintptr_t>(0x20FC018);
+                                v140LockOk = ReadProcessMemory(
+                                    GetCurrentProcess(),
+                                    reinterpret_cast<LPCVOID>(v140LockPtr),
+                                    v140LockWords,
+                                    sizeof(v140LockWords),
+                                    &v140LockBytesRead);
+                            }
+
                             HMODULE ripModule = nullptr;
                             char ripModulePath[MAX_PATH]{};
                             std::uintptr_t ripModuleBase = 0;
@@ -356,6 +374,21 @@ namespace Patches::FormCaching
                             if (gotContext) {
                                 const auto rip = static_cast<std::uintptr_t>(ctx.Rip);
                                 const auto rsp = static_cast<std::uintptr_t>(ctx.Rsp);
+                                const auto v140State = v140LockWords[1];
+                                logger::critical(
+                                    "V140_PASS2_LOCK_SUSPENDED sample={} targetTid={} RIP=0x{:X} lock=+0x20FC018 ptr=0x{:X} ok={} bytes={} ownerTid={} state=0x{:08X} writer={} low28={} d2=0x{:08X} d3=0x{:08X}",
+                                    sample,
+                                    watchdogTid,
+                                    rip,
+                                    v140LockPtr,
+                                    v140LockOk == TRUE,
+                                    v140LockBytesRead,
+                                    v140LockWords[0],
+                                    v140State,
+                                    (v140State & 0x80000000U) != 0,
+                                    v140State & 0x0FFFFFFFU,
+                                    v140LockWords[2],
+                                    v140LockWords[3]);
                                 logger::critical(
                                     "V135_PASS2_STACK_MODULE sample={} pass={} RIP=0x{:X} module={} moduleOff=0x{:X} RSP=0x{:X} RBP=0x{:X}",
                                     sample,
