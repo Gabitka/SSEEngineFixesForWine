@@ -1,5 +1,7 @@
 #pragma once
 
+#include <memory>
+
 #include "form_caching_globals.h"
 #include "form_caching_veh.h"
 
@@ -283,12 +285,96 @@ namespace Patches::FormCaching
                 // Call AE 13753 again
                 g_vehSkipCount.store(0, std::memory_order_relaxed);
                 g_forceLoadInProgress.store(true, std::memory_order_release);
+
+                // V134_PASS2_RIP_WATCHDOG:
+                // The narrow V131/V133 runtime consistently stops inside this
+                // call. Arm a diagnostic-only sampler for the current thread
+                // without enabling the full FormCaching watchdog/install path.
+                auto watchdogDone = std::make_shared<std::atomic<bool>>(false);
+                HANDLE watchdogThreadHandle = nullptr;
+                const DWORD watchdogTid = GetCurrentThreadId();
+                const auto watchdogImageBase = REL::Module::get().base();
+                if (DuplicateHandle(
+                        GetCurrentProcess(),
+                        GetCurrentThread(),
+                        GetCurrentProcess(),
+                        &watchdogThreadHandle,
+                        THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION,
+                        FALSE,
+                        0)) {
+                    logger::warn(
+                        "V134_PASS2_RIP_WATCHDOG armed pass={} tid={} interval=10s samples=3",
+                        pass,
+                        watchdogTid);
+                    std::thread([watchdogDone, watchdogThreadHandle, watchdogImageBase, pass]() {
+                        for (int sample = 1; sample <= 3; ++sample) {
+                            Sleep(10000);
+                            if (watchdogDone->load(std::memory_order_acquire)) {
+                                break;
+                            }
+
+                            bool suspended = false;
+                            const DWORD suspendResult = SuspendThread(watchdogThreadHandle);
+                            if (suspendResult != static_cast<DWORD>(-1)) {
+                                suspended = true;
+                            }
+
+                            CONTEXT ctx{};
+                            ctx.ContextFlags = CONTEXT_CONTROL;
+                            const BOOL gotContext = GetThreadContext(watchdogThreadHandle, &ctx);
+                            const DWORD contextError = gotContext ? ERROR_SUCCESS : GetLastError();
+
+                            if (suspended) {
+                                ResumeThread(watchdogThreadHandle);
+                            }
+
+                            if (gotContext) {
+                                const auto rip = static_cast<std::uintptr_t>(ctx.Rip);
+                                const auto rsp = static_cast<std::uintptr_t>(ctx.Rsp);
+                                if (rip >= watchdogImageBase && rip < watchdogImageBase + 0x4000000) {
+                                    logger::critical(
+                                        "V134_PASS2_RIP_WATCHDOG sample={} pass={} RIP=+0x{:X} RSP=0x{:X} suspended={}",
+                                        sample,
+                                        pass,
+                                        rip - watchdogImageBase,
+                                        rsp,
+                                        suspended);
+                                } else {
+                                    logger::critical(
+                                        "V134_PASS2_RIP_WATCHDOG sample={} pass={} RIP=0x{:X} RSP=0x{:X} suspended={}",
+                                        sample,
+                                        pass,
+                                        rip,
+                                        rsp,
+                                        suspended);
+                                }
+                            } else {
+                                logger::critical(
+                                    "V134_PASS2_RIP_WATCHDOG sample={} pass={} GetThreadContext=false err={} suspended={}",
+                                    sample,
+                                    pass,
+                                    contextError,
+                                    suspended);
+                            }
+                            spdlog::default_logger()->flush();
+                        }
+                        CloseHandle(watchdogThreadHandle);
+                    }).detach();
+                } else {
+                    logger::error(
+                        "V134_PASS2_RIP_WATCHDOG DuplicateHandle failed pass={} tid={} err={}",
+                        pass,
+                        watchdogTid,
+                        GetLastError());
+                }
+
                 {
                     VehGuard veh(1, ForceLoadVEH);
 
                     logger::info("  Calling AE 13753 pass {} ...", pass);
                     loadForms(tdh, false);
                 }
+                watchdogDone->store(true, std::memory_order_release);
                 g_forceLoadInProgress.store(false, std::memory_order_release);
 
                 auto addFormDelta2 = g_addFormCalls.load(std::memory_order_relaxed) - addFormBefore2;
