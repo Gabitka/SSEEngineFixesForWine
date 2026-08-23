@@ -528,6 +528,31 @@ void V79ObserverOnlyMessageHandler(SKSE::MessagingInterface::Message* a_msg)
 {
     switch (a_msg->type) {
     case SKSE::MessagingInterface::kDataLoaded:
+        {
+            // V130_LOADING_ONLY_NARROW_LOADER:
+            // V80 intentionally leaves FormCaching/runtime map hooks disabled.
+            // At the existing kDataLoaded recovery boundary, rebuild only the
+            // compiled-file collections and invoke the existing direct loader.
+            // Do not install form-map hooks and do not make the cache authoritative.
+            auto* v130Tdh = RE::TESDataHandler::GetSingleton();
+            if (v130Tdh) {
+                logger::warn(
+                    "V130_LOADING_ONLY_NARROW_LOADER begin files={} compiled={} small={}",
+                    v130Tdh->files.size(),
+                    v130Tdh->compiledFileCollection.files.size(),
+                    v130Tdh->compiledFileCollection.smallFiles.size());
+                Patches::FormCaching::detail::ManuallyCompileFiles();
+                Patches::FormCaching::detail::ForceLoadAllForms();
+                logger::warn(
+                    "V130_LOADING_ONLY_NARROW_LOADER end compiled={} small={}",
+                    v130Tdh->compiledFileCollection.files.size(),
+                    v130Tdh->compiledFileCollection.smallFiles.size());
+                spdlog::default_logger()->flush();
+            } else {
+                logger::error("V130_LOADING_ONLY_NARROW_LOADER TDH=null; loader not invoked");
+                spdlog::default_logger()->flush();
+            }
+        }
         V74Player14VMLifecycleObserver::Install();
         V117SkseNewGameBoundaryObserver::Install();
         V126NewGameReturnObserver::Install();
