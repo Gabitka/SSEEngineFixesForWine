@@ -78,6 +78,34 @@ namespace V126NewGameReturnObserver
             logKnownForm("PlayerBase", 0x00000007);
             logKnownForm("Gold001", 0x0000003B);
 
+            // V129: inspect the engine's raw global form-by-ID map directly,
+            // without changing cache/loading state and without performing an
+            // additional native lookup. This distinguishes "MQ101 absent from
+            // the map" from "MQ101 present but GetFormByNumericId rejects it".
+            const auto* allForms = RE::TESForm::GetAllForms();
+            std::uintptr_t rawMapForm = 0;
+            std::size_t rawMapSize = 0;
+            bool rawMapFound = false;
+            if (allForms) {
+                rawMapSize = allForms->size();
+                const auto it = allForms->find(kMq101FormId);
+                if (it != allForms->end()) {
+                    rawMapFound = true;
+                    rawMapForm = reinterpret_cast<std::uintptr_t>(it->second);
+                }
+            }
+
+            logger::warn(
+                "V129_MQ101_RAW_FORM_MAP boundary={} formID=0x{:08X} "
+                "mapReady={} mapSize={} found={} form=0x{:X} nonNull={} lookupOnly=true",
+                a_boundary ? a_boundary : "(null)",
+                kMq101FormId,
+                allForms != nullptr,
+                rawMapSize,
+                rawMapFound,
+                rawMapForm,
+                rawMapForm != 0);
+
             const auto result =
                 g_originalTarget(kMq101FormId);
 
