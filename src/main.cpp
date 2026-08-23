@@ -541,6 +541,13 @@ void V79ObserverOnlyMessageHandler(SKSE::MessagingInterface::Message* a_msg)
                     v130Tdh->files.size(),
                     v130Tdh->compiledFileCollection.files.size(),
                     v130Tdh->compiledFileCollection.smallFiles.size());
+                // V133_DELAYED_MAGIC_STATIC_DATALOADED:
+                // V132 proved that applying the historical Wine/MSVC magic-static
+                // workaround during SKSEPlugin_Load exits before kDataLoaded.
+                // Apply the identical narrow prerequisite only here, immediately
+                // before the direct loader path that hangs in AE 13753 pass 2.
+                logger::warn("V133_DELAYED_MAGIC_STATIC_DATALOADED applying prerequisite before narrow loader");
+                Patches::FormCaching::InstallMagicStaticLoadingPrerequisite();
                 Patches::FormCaching::detail::ManuallyCompileFiles();
                 Patches::FormCaching::detail::ForceLoadAllForms();
                 logger::warn(
@@ -923,10 +930,6 @@ extern "C" __declspec(dllexport) bool SKSEAPI SKSEPlugin_Load(const SKSE::LoadIn
     trampoline.create(1 << 13);
 
     Settings::Load();
-
-    // V132: restore only the known magic-static loading prerequisite.
-    // Full FormCaching remains disabled in this narrow loader experiment.
-    Patches::FormCaching::InstallMagicStaticLoadingPrerequisite();
 
     if (Settings::General::bVerboseLogging.GetValue()) {
         spdlog::set_level(spdlog::level::trace);
