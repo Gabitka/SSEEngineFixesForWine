@@ -306,7 +306,7 @@ namespace Patches::FormCaching
                         "V135_PASS2_STACK_MODULE armed pass={} tid={} interval=2s samples=20",
                         pass,
                         watchdogTid);
-                    std::thread([watchdogDone, watchdogThreadHandle, watchdogImageBase, pass]() {
+                    std::thread([watchdogDone, watchdogThreadHandle, watchdogImageBase, watchdogTid, pass]() {
                         for (int sample = 1; sample <= 20; ++sample) {
                             Sleep(2000);
                             if (watchdogDone->load(std::memory_order_acquire)) {
@@ -366,12 +366,58 @@ namespace Patches::FormCaching
                                     rsp,
                                     static_cast<std::uintptr_t>(ctx.Rbp));
                                 logger::critical(
-                                    "V135_PASS2_REGS sample={} RCX=0x{:X} RDX=0x{:X} R8=0x{:X} R9=0x{:X}",
+                                    "V137_PASS2_REGS sample={} targetTid={} RCX=0x{:X} RDX=0x{:X} R8=0x{:X} R9=0x{:X} RBX=0x{:X} RSI=0x{:X} RDI=0x{:X} R10=0x{:X} R11=0x{:X} R12=0x{:X} R13=0x{:X} R14=0x{:X} R15=0x{:X}",
                                     sample,
+                                    watchdogTid,
                                     static_cast<std::uintptr_t>(ctx.Rcx),
                                     static_cast<std::uintptr_t>(ctx.Rdx),
                                     static_cast<std::uintptr_t>(ctx.R8),
-                                    static_cast<std::uintptr_t>(ctx.R9));
+                                    static_cast<std::uintptr_t>(ctx.R9),
+                                    static_cast<std::uintptr_t>(ctx.Rbx),
+                                    static_cast<std::uintptr_t>(ctx.Rsi),
+                                    static_cast<std::uintptr_t>(ctx.Rdi),
+                                    static_cast<std::uintptr_t>(ctx.R10),
+                                    static_cast<std::uintptr_t>(ctx.R11),
+                                    static_cast<std::uintptr_t>(ctx.R12),
+                                    static_cast<std::uintptr_t>(ctx.R13),
+                                    static_cast<std::uintptr_t>(ctx.R14),
+                                    static_cast<std::uintptr_t>(ctx.R15));
+
+                                auto logRegMemoryV137 = [&](const char* regName, std::uintptr_t value) {
+                                    if (value < 0x10000) {
+                                        return;
+                                    }
+
+                                    std::uint32_t words[4]{};
+                                    SIZE_T bytesRead = 0;
+                                    const BOOL ok = ReadProcessMemory(
+                                        GetCurrentProcess(),
+                                        reinterpret_cast<LPCVOID>(value),
+                                        words,
+                                        sizeof(words),
+                                        &bytesRead);
+
+                                    logger::critical(
+                                        "V137_PASS2_REGMEM sample={} targetTid={} reg={} ptr=0x{:X} ok={} bytes={} d0=0x{:08X} d1=0x{:08X} d2=0x{:08X} d3=0x{:08X}",
+                                        sample,
+                                        watchdogTid,
+                                        regName,
+                                        value,
+                                        ok == TRUE,
+                                        bytesRead,
+                                        words[0],
+                                        words[1],
+                                        words[2],
+                                        words[3]);
+                                };
+
+                                logRegMemoryV137("RBX", static_cast<std::uintptr_t>(ctx.Rbx));
+                                logRegMemoryV137("RSI", static_cast<std::uintptr_t>(ctx.Rsi));
+                                logRegMemoryV137("RDI", static_cast<std::uintptr_t>(ctx.Rdi));
+                                logRegMemoryV137("RCX", static_cast<std::uintptr_t>(ctx.Rcx));
+                                logRegMemoryV137("RDX", static_cast<std::uintptr_t>(ctx.Rdx));
+                                logRegMemoryV137("R8", static_cast<std::uintptr_t>(ctx.R8));
+                                logRegMemoryV137("R9", static_cast<std::uintptr_t>(ctx.R9));
 
                                 int emitted = 0;
                                 if (readStack && stackBytesRead >= sizeof(std::uintptr_t)) {
