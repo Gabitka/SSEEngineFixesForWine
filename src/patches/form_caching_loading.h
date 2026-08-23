@@ -255,7 +255,8 @@ namespace Patches::FormCaching
             //
             // Repeat up to 3 additional passes or until no progress.
             // ==========================================================
-            for (int pass = 2; pass <= 4; ++pass) {
+            logger::info("V145_CONTROL_SKIP_MULTIPASS active=true");
+            for (int pass = 2; pass <= 1; ++pass) {
                 // Count currently-skipped files
                 std::size_t skippedCount = 0;
                 for (auto& file : tdh->files) {
