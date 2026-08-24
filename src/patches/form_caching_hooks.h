@@ -4421,6 +4421,14 @@ namespace Patches::FormCaching
                     continue;
                 }
 
+                // V155: AE 13753 gates candidate files on TESFile::RecordFlag::kChecked
+                // (module+0x1C8E40 reads bit 2 of recordFlags at +0x438).
+                // Wine's starless plugins.txt path leaves newly-enabled files unchecked,
+                // so AE 13753 skips them before its native compilation/loading pass.
+                // Mark only the manually-enabled, still-uncompiled files as checked;
+                // do not set kActive (that remains owned by native CompileFiles).
+                file->recordFlags.set(RE::TESFile::RecordFlag::kChecked);
+
                 if (file->IsLight()) {
                     if (nextEslIdx <= 0xFFF) {
                         file->compileIndex = 0xFE;
