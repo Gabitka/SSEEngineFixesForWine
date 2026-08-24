@@ -179,6 +179,40 @@ namespace Patches::FormCaching
                 tdh->compiledFileCollection.files.size(),
                 tdh->compiledFileCollection.smallFiles.size());
 
+            // V149 control: V148 proved that clearing the preserved vectors only after
+            // the first AE 13753 call does not restore runtime progress. Retry AE 13753
+            // immediately after that clear, with every TESFile still at the clean
+            // compileIndex sentinel. This reproduces V145's empty-collection input after
+            // the prior preserved-collection call and tests whether the missing native
+            // first-pass compilation can still be recovered in the same loading window.
+            logger::warn(
+                "V149_CONTROL_RETRY_AFTER_POSTCALL_CLEAR begin loadingFiles={} nextID=0x{:08X} reg={} small={}",
+                tdh->loadingFiles,
+                tdh->nextID,
+                tdh->compiledFileCollection.files.size(),
+                tdh->compiledFileCollection.smallFiles.size());
+            tdh->loadingFiles = true;
+            tdh->hasDesiredFiles = true;
+            auto v149AddBefore = g_addFormCalls.load(std::memory_order_relaxed);
+            auto v149OpenBefore = g_openTESCalls.load(std::memory_order_relaxed);
+            g_vehSkipCount.store(0, std::memory_order_relaxed);
+            g_forceLoadInProgress.store(true, std::memory_order_release);
+            {
+                VehGuard v149Veh(1, ForceLoadVEH);
+                loadForms(tdh, false);
+            }
+            g_forceLoadInProgress.store(false, std::memory_order_release);
+            auto v149AddAfter = g_addFormCalls.load(std::memory_order_relaxed);
+            auto v149OpenAfter = g_openTESCalls.load(std::memory_order_relaxed);
+            logger::warn(
+                "V149_CONTROL_RETRY_AFTER_POSTCALL_CLEAR end addFormDelta={} openTESDelta={} loadingFiles={} nextID=0x{:08X} reg={} small={}",
+                v149AddAfter - v149AddBefore,
+                v149OpenAfter - v149OpenBefore,
+                tdh->loadingFiles,
+                tdh->nextID,
+                tdh->compiledFileCollection.files.size(),
+                tdh->compiledFileCollection.smallFiles.size());
+
             // Restore original bytes immediately
             VirtualProtect(patchAddr, 2, PAGE_EXECUTE_READWRITE, &oldProtect);
             patchAddr[0] = origBytes[0];
