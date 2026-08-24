@@ -550,6 +550,12 @@ void V79ObserverOnlyMessageHandler(SKSE::MessagingInterface::Message* a_msg)
                 Patches::FormCaching::InstallMagicStaticLoadingPrerequisite();
                 Patches::FormCaching::detail::ManuallyCompileFiles();
                 Patches::FormCaching::detail::ForceLoadAllForms();
+                logger::warn("V146_CONTROL_RECOMPILE_AFTER_FORCELOAD begin");
+                Patches::FormCaching::detail::ManuallyCompileFiles();
+                logger::warn(
+                    "V146_CONTROL_RECOMPILE_AFTER_FORCELOAD end compiled={} small={}",
+                    v130Tdh->compiledFileCollection.files.size(),
+                    v130Tdh->compiledFileCollection.smallFiles.size());
                 logger::warn(
                     "V130_LOADING_ONLY_NARROW_LOADER end compiled={} small={}",
                     v130Tdh->compiledFileCollection.files.size(),
