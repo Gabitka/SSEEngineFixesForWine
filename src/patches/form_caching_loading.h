@@ -199,7 +199,7 @@ namespace Patches::FormCaching
 
             std::size_t v150SentinelAfter = 0;
             for (auto& file : tdh->files) {
-                if (file && file->compileIndex == 0xFF && file->smallFileCompleIndex == 0) {
+                if (file && file->compileIndex == 0xFF && file->smallFileCompileIndex == 0) {
                     ++v150SentinelAfter;
                 }
             }
