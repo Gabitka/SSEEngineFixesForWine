@@ -87,7 +87,6 @@ namespace Patches::FormCaching
                 fnAddr, fnAddr - REL::Module::get().base());
 
             auto* patchAddr = reinterpret_cast<std::uint8_t*>(fnAddr + 0x106);
-            auto* firstPatchAddr = reinterpret_cast<std::uint8_t*>(fnAddr + 0xFA);
 
             // Verify the bytes match our disassembly
             if (patchAddr[0] != 0x74 || patchAddr[1] != 0x09) {
@@ -107,42 +106,25 @@ namespace Patches::FormCaching
                 return;
             }
 
-            auto* firstContextAddr = reinterpret_cast<std::uint8_t*>(fnAddr + 0xF8);
-            if (firstContextAddr[0] != 0x84 || firstContextAddr[1] != 0xC0 ||
-                firstPatchAddr[0] != 0x74 || firstPatchAddr[1] != 0x0C) {
-                logger::error(
-                    "V158_DUAL_VALIDATOR_BYPASS unexpected first validator bytes: "
-                    "+0xF8={:02X} {:02X} +0xFA={:02X} {:02X} expected 84 C0 74 0C",
-                    firstContextAddr[0], firstContextAddr[1],
-                    firstPatchAddr[0], firstPatchAddr[1]);
-                return;
-            }
+            logger::warn("V160_KCHECKED_GATE_PRESERVED first=+0xFA 74 0C untouched=true second=+0x106 74 09");
 
-            logger::warn(
-                "V158_DUAL_VALIDATOR_BYPASS verified first=+0xFA 74 0C second=+0x106 74 09");
-
-            // V158: bypass BOTH validation-result branches without touching
-            // TESFile::kChecked. +0xFA gates the recursive per-file/master
-            // validator at module+0x1C8E40; +0x106 gates module+0x1C6E90.
-            // V155 showed that pre-setting kChecked poisons validator state.
-            std::uint8_t origFirstBytes[2] = { firstPatchAddr[0], firstPatchAddr[1] };
+            // V160: preserve native +0xFA kChecked gate. V159 disassembly proved
+            // 0x1401C8E40 is only the TESFile +0x438 bit-2 getter, not a validator.
+            // Bypass only +0x106, which consumes the 0x1401C6E90 validator result.
             std::uint8_t origBytes[2] = { patchAddr[0], patchAddr[1] };
 
             DWORD oldProtect;
-            if (!VirtualProtect(firstPatchAddr, 0x0E, PAGE_EXECUTE_READWRITE, &oldProtect)) {
-                logger::error("V158_DUAL_VALIDATOR_BYPASS VirtualProtect failed error={}", GetLastError());
+            if (!VirtualProtect(patchAddr, 2, PAGE_EXECUTE_READWRITE, &oldProtect)) {
+                logger::error("V160_SECOND_VALIDATOR_RESULT_BYPASS VirtualProtect failed error={}", GetLastError());
                 return;
             }
-            firstPatchAddr[0] = 0x90;
-            firstPatchAddr[1] = 0x90;
             patchAddr[0] = 0x90;
             patchAddr[1] = 0x90;
             DWORD ignoredProtect;
-            VirtualProtect(firstPatchAddr, 0x0E, oldProtect, &ignoredProtect);
-            FlushInstructionCache(GetCurrentProcess(), firstPatchAddr, 0x0E);
+            VirtualProtect(patchAddr, 2, oldProtect, &ignoredProtect);
+            FlushInstructionCache(GetCurrentProcess(), patchAddr, 2);
 
-            logger::warn(
-                "V158_DUAL_VALIDATOR_BYPASS applied first=+0xFA 90 90 second=+0x106 90 90 kCheckedUntouched=true");
+            logger::warn("V160_SECOND_VALIDATOR_RESULT_BYPASS applied second=+0x106 90 90 firstBranchUntouched=true kCheckedGatePreserved=true");
 
             // Record counters before the call
             auto addFormBefore = g_addFormCalls.load(std::memory_order_relaxed);
@@ -175,22 +157,20 @@ namespace Patches::FormCaching
             auto addFormAfter = g_addFormCalls.load(std::memory_order_relaxed);
             auto openTESAfter = g_openTESCalls.load(std::memory_order_relaxed);
 
-            // Restore both validation branches immediately after the native call.
+            // Restore only +0x106; +0xFA was never modified.
             DWORD restoreOldProtect;
-            if (VirtualProtect(firstPatchAddr, 0x0E, PAGE_EXECUTE_READWRITE, &restoreOldProtect)) {
-                firstPatchAddr[0] = origFirstBytes[0];
-                firstPatchAddr[1] = origFirstBytes[1];
+            if (VirtualProtect(patchAddr, 2, PAGE_EXECUTE_READWRITE, &restoreOldProtect)) {
                 patchAddr[0] = origBytes[0];
                 patchAddr[1] = origBytes[1];
                 DWORD restoreIgnored;
-                VirtualProtect(firstPatchAddr, 0x0E, restoreOldProtect, &restoreIgnored);
-                FlushInstructionCache(GetCurrentProcess(), firstPatchAddr, 0x0E);
+                VirtualProtect(patchAddr, 2, restoreOldProtect, &restoreIgnored);
+                FlushInstructionCache(GetCurrentProcess(), patchAddr, 2);
                 logger::warn(
-                    "V158_DUAL_VALIDATOR_BYPASS restored first={:02X} {:02X} second={:02X} {:02X}",
-                    origFirstBytes[0], origFirstBytes[1], origBytes[0], origBytes[1]);
+                    "V160_SECOND_VALIDATOR_RESULT_BYPASS restored second={:02X} {:02X} firstBranchUntouched=true",
+                    origBytes[0], origBytes[1]);
             } else {
                 logger::error(
-                    "V158_DUAL_VALIDATOR_BYPASS restore VirtualProtect failed error={}",
+                    "V160_SECOND_VALIDATOR_RESULT_BYPASS restore VirtualProtect failed error={}",
                     GetLastError());
             }
 
