@@ -87,6 +87,7 @@ namespace Patches::FormCaching
                 fnAddr, fnAddr - REL::Module::get().base());
 
             auto* patchAddr = reinterpret_cast<std::uint8_t*>(fnAddr + 0x106);
+            auto* loadKCheckedGateAddr = reinterpret_cast<std::uint8_t*>(fnAddr + 0x155);
 
             // Verify the bytes match our disassembly
             if (patchAddr[0] != 0x74 || patchAddr[1] != 0x09) {
@@ -106,7 +107,19 @@ namespace Patches::FormCaching
                 return;
             }
 
-            logger::warn("V160_KCHECKED_GATE_PRESERVED first=+0xFA 74 0C untouched=true second=+0x106 74 09");
+            // V161: keep the validation-loop kChecked gate at +0xFA untouched,
+            // but bypass the SECOND kChecked test in AE13753's loading loop.
+            // V159 disassembly: +0x153 = 84 C0 (test al,al), +0x155 = 74 53.
+            if (loadKCheckedGateAddr[-2] != 0x84 || loadKCheckedGateAddr[-1] != 0xC0 ||
+                loadKCheckedGateAddr[0] != 0x74 || loadKCheckedGateAddr[1] != 0x53) {
+                logger::error(
+                    "V161_LOADING_KCHECKED_GATE unexpected bytes +0x153={:02X} {:02X} +0x155={:02X} {:02X}",
+                    loadKCheckedGateAddr[-2], loadKCheckedGateAddr[-1],
+                    loadKCheckedGateAddr[0], loadKCheckedGateAddr[1]);
+                return;
+            }
+            logger::warn(
+                "V161_LOADING_KCHECKED_GATE verified validationGate=+0xFA untouched=true loadingGate=+0x155 74 53");
 
             // V160: preserve native +0xFA kChecked gate. V159 disassembly proved
             // 0x1401C8E40 is only the TESFile +0x438 bit-2 getter, not a validator.
@@ -125,6 +138,24 @@ namespace Patches::FormCaching
             FlushInstructionCache(GetCurrentProcess(), patchAddr, 2);
 
             logger::warn("V160_SECOND_VALIDATOR_RESULT_BYPASS applied second=+0x106 90 90 firstBranchUntouched=true kCheckedGatePreserved=true");
+
+            std::uint8_t origLoadKCheckedGate[2] = {
+                loadKCheckedGateAddr[0], loadKCheckedGateAddr[1]
+            };
+            DWORD loadGateOldProtect;
+            if (!VirtualProtect(loadKCheckedGateAddr, 2, PAGE_EXECUTE_READWRITE, &loadGateOldProtect)) {
+                logger::error(
+                    "V161_LOADING_KCHECKED_GATE VirtualProtect failed error={}",
+                    GetLastError());
+                return;
+            }
+            loadKCheckedGateAddr[0] = 0x90;
+            loadKCheckedGateAddr[1] = 0x90;
+            DWORD loadGateIgnoredProtect;
+            VirtualProtect(loadKCheckedGateAddr, 2, loadGateOldProtect, &loadGateIgnoredProtect);
+            FlushInstructionCache(GetCurrentProcess(), loadKCheckedGateAddr, 2);
+            logger::warn(
+                "V161_LOADING_KCHECKED_GATE applied loadingGate=+0x155 90 90 validationGate=+0xFA untouched=true kCheckedFlagsUntouched=true");
 
             // Record counters before the call
             auto addFormBefore = g_addFormCalls.load(std::memory_order_relaxed);
@@ -171,6 +202,22 @@ namespace Patches::FormCaching
             } else {
                 logger::error(
                     "V160_SECOND_VALIDATOR_RESULT_BYPASS restore VirtualProtect failed error={}",
+                    GetLastError());
+            }
+
+            DWORD loadGateRestoreProtect;
+            if (VirtualProtect(loadKCheckedGateAddr, 2, PAGE_EXECUTE_READWRITE, &loadGateRestoreProtect)) {
+                loadKCheckedGateAddr[0] = origLoadKCheckedGate[0];
+                loadKCheckedGateAddr[1] = origLoadKCheckedGate[1];
+                DWORD loadGateRestoreIgnored;
+                VirtualProtect(loadKCheckedGateAddr, 2, loadGateRestoreProtect, &loadGateRestoreIgnored);
+                FlushInstructionCache(GetCurrentProcess(), loadKCheckedGateAddr, 2);
+                logger::warn(
+                    "V161_LOADING_KCHECKED_GATE restored loadingGate={:02X} {:02X} validationGateUntouched=true",
+                    origLoadKCheckedGate[0], origLoadKCheckedGate[1]);
+            } else {
+                logger::error(
+                    "V161_LOADING_KCHECKED_GATE restore VirtualProtect failed error={}",
                     GetLastError());
             }
 
