@@ -162,6 +162,23 @@ namespace Patches::FormCaching
             auto addFormAfter = g_addFormCalls.load(std::memory_order_relaxed);
             auto openTESAfter = g_openTESCalls.load(std::memory_order_relaxed);
 
+            // V148 control: V147's only durable post-call difference from V145 is
+            // that compiledFileCollection remains populated while every TESFile
+            // compileIndex has been reset. Clear the preserved vectors only AFTER
+            // the first AE 13753 call. If runtime returns to V145 behavior, the
+            // persistent post-call collection state is the determinant; if not,
+            // merely presenting those vectors to AE 13753 had an irreversible effect.
+            logger::warn(
+                "V148_CONTROL_CLEAR_PRESERVED_COLLECTION_POSTCALL before reg={} small={}",
+                tdh->compiledFileCollection.files.size(),
+                tdh->compiledFileCollection.smallFiles.size());
+            tdh->compiledFileCollection.files.clear();
+            tdh->compiledFileCollection.smallFiles.clear();
+            logger::warn(
+                "V148_CONTROL_CLEAR_PRESERVED_COLLECTION_POSTCALL after reg={} small={}",
+                tdh->compiledFileCollection.files.size(),
+                tdh->compiledFileCollection.smallFiles.size());
+
             // Restore original bytes immediately
             VirtualProtect(patchAddr, 2, PAGE_EXECUTE_READWRITE, &oldProtect);
             patchAddr[0] = origBytes[0];
