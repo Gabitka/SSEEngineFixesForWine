@@ -57,10 +57,17 @@ namespace Patches::FormCaching
             }
             auto prevReg = tdh->compiledFileCollection.files.size();
             auto prevEsl = tdh->compiledFileCollection.smallFiles.size();
-            tdh->compiledFileCollection.files.clear();
-            tdh->compiledFileCollection.smallFiles.clear();
 
-            logger::info("  Compile state RESET: {} files cleared, compiledFileCollection was {} reg + {} ESL",
+            // V147 control: preserve the manually-built compiled-file vectors while
+            // still clearing TESFile compile indices. This isolates whether the
+            // destructive collection clear, rather than the per-file index reset,
+            // is what prevents AE 13753 from loading the 474 skipped files.
+            logger::warn(
+                "V147_CONTROL_PRESERVE_COMPILED_COLLECTION active=true reg={} small={}",
+                prevReg,
+                prevEsl);
+
+            logger::info("  Compile state RESET: {} files cleared, compiledFileCollection PRESERVED at {} reg + {} ESL",
                 resetCount, prevReg, prevEsl);
 
             // Set required flags
