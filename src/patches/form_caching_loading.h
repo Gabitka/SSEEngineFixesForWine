@@ -57,6 +57,16 @@ namespace Patches::FormCaching
             }
             auto prevReg = tdh->compiledFileCollection.files.size();
             auto prevEsl = tdh->compiledFileCollection.smallFiles.size();
+
+            // V150 control: save the manually-built collection, but let the FIRST
+            // AE 13753 call see V145's original empty collection after compile-index reset.
+            auto v150SavedReg = tdh->compiledFileCollection.files;
+            auto v150SavedEsl = tdh->compiledFileCollection.smallFiles;
+            logger::warn(
+                "V150_CONTROL_NATIVE_FIRST_RESTORE_MANUAL saved reg={} small={}",
+                v150SavedReg.size(),
+                v150SavedEsl.size());
+
             tdh->compiledFileCollection.files.clear();
             tdh->compiledFileCollection.smallFiles.clear();
 
@@ -154,6 +164,56 @@ namespace Patches::FormCaching
 
             auto addFormAfter = g_addFormCalls.load(std::memory_order_relaxed);
             auto openTESAfter = g_openTESCalls.load(std::memory_order_relaxed);
+
+            // V150: after the native empty-collection pass, restore only saved
+            // collection membership. Do not rewrite compileIndex values.
+            logger::warn(
+                "V150_CONTROL_NATIVE_FIRST_RESTORE_MANUAL native_first reg={} small={} nextID=0x{:08X} loadingFiles={}",
+                tdh->compiledFileCollection.files.size(),
+                tdh->compiledFileCollection.smallFiles.size(),
+                tdh->nextID,
+                tdh->loadingFiles);
+            tdh->compiledFileCollection.files = v150SavedReg;
+            tdh->compiledFileCollection.smallFiles = v150SavedEsl;
+
+            std::size_t v150SentinelBefore = 0;
+            for (auto& file : tdh->files) {
+                if (file && file->compileIndex == 0xFF && file->smallFileCompileIndex == 0) {
+                    ++v150SentinelBefore;
+                }
+            }
+
+            tdh->loadingFiles = true;
+            tdh->hasDesiredFiles = true;
+            auto v150AddBefore = g_addFormCalls.load(std::memory_order_relaxed);
+            auto v150OpenBefore = g_openTESCalls.load(std::memory_order_relaxed);
+            g_vehSkipCount.store(0, std::memory_order_relaxed);
+            g_forceLoadInProgress.store(true, std::memory_order_release);
+            {
+                VehGuard v150Veh(1, ForceLoadVEH);
+                loadForms(tdh, false);
+            }
+            g_forceLoadInProgress.store(false, std::memory_order_release);
+            auto v150AddAfter = g_addFormCalls.load(std::memory_order_relaxed);
+            auto v150OpenAfter = g_openTESCalls.load(std::memory_order_relaxed);
+
+            std::size_t v150SentinelAfter = 0;
+            for (auto& file : tdh->files) {
+                if (file && file->compileIndex == 0xFF && file->smallFileCompleIndex == 0) {
+                    ++v150SentinelAfter;
+                }
+            }
+
+            logger::warn(
+                "V150_CONTROL_NATIVE_FIRST_RESTORE_MANUAL retry_end addFormDelta={} openTESDelta={} reg={} small={} sentinel={}=>{} nextID=0x{:08X} loadingFiles={}",
+                v150AddAfter - v150AddBefore,
+                v150OpenAfter - v150OpenBefore,
+                tdh->compiledFileCollection.files.size(),
+                tdh->compiledFileCollection.smallFiles.size(),
+                v150SentinelBefore,
+                v150SentinelAfter,
+                tdh->nextID,
+                tdh->loadingFiles);
 
             // Restore original bytes immediately
             VirtualProtect(patchAddr, 2, PAGE_EXECUTE_READWRITE, &oldProtect);
